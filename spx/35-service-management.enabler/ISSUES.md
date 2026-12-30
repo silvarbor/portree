@@ -18,3 +18,26 @@ In practice, complex command chains can produce descendants that re-set their ow
 3. Or: wrapping `cmd.Cancel` or platform-specific `prctl(PR_SET_PDEATHSIG)` so the kernel sends SIGKILL when the parent dies.
 
 Tradeoffs and platform compatibility need analysis. Defer until `portree reset --proxy-port` proves insufficient in real workflows.
+
+## Detached worktrees are identified by commit
+
+`parsePorcelain` in `internal/git/worktree.go` names a detached worktree by the first eight digits of its commit. Service state, ports and proxy addresses are keyed by that name. Two failures follow, both reproduced on `7da25e9`:
+
+- **Shared name:** two worktrees detached at the same commit share one state entry. `portree ls` shows both as running with one PID and port when only one was started.
+- **Changing name:** a commit in a detached worktree changes its name. `portree down` then looks under the new name, and the service started under the old name keeps running and holds its port.
+
+**Fix sketch:** derive the name of a detached worktree from its path. This changes proxy addresses for detached worktrees and breaks tools that look up state entries by commit, so it needs a changelog entry.
+
+## `portree down` reports services it did not stop
+
+`StopServices` in `internal/process/manager.go` returns a result without an error for every configured service, including those with no recorded process. `cmd/down.go` counts each one, so it prints "1 service stopped" when it stopped nothing. Reproduced on `7da25e9`.
+
+**Fix sketch:** report from `StopServices` whether a process was signalled, and count only those services.
+
+## `portree down --prune` loses track of running services
+
+`pruneOrphanedState` in `cmd/down.go` deletes state entries whose name matches no worktree, without checking whether the recorded process is alive. The service keeps running and portree no longer knows its PID. Reproduced on `7da25e9` by committing in a detached worktree with a running service. By reading, removing a worktree with a running service takes the same path.
+
+**Workaround:** run `portree down` before committing in a detached worktree or removing a worktree.
+
+**Fix sketch:** stop the live process before deleting its entry, or keep the entry and warn. Update the prune assertions in `spx/49-controls.enabler/controls.md` to match.
