@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -149,6 +150,39 @@ func ReleaseIfUnused(commonRoot string) error {
 	}
 
 	return StopDaemon(store)
+}
+
+// StopTimeout returns how long a proxy with the given number of listeners may
+// take to end after SIGTERM. The listeners shut down one after another, and each
+// waits up to shutdownTimeout for its open requests. One more shutdownTimeout
+// covers the state update and the exit.
+func StopTimeout(listeners int) time.Duration {
+	return time.Duration(listeners+1) * shutdownTimeout
+}
+
+// ErrNotProxy reports that the recorded PID belongs to a process this user may
+// not signal. The proxy runs as this user, so that process is not the proxy.
+var ErrNotProxy = errors.New("not the proxy")
+
+// StopAndWait sends SIGTERM to the proxy process through signal, which is
+// syscall.Kill outside tests, and returns once the process has ended. A process
+// that still runs after the timeout is left running and reported as an error.
+func StopAndWait(signal func(int, syscall.Signal) error, pid int, timeout time.Duration) error {
+	err := signal(pid, syscall.SIGTERM)
+	if errors.Is(err, syscall.EPERM) {
+		return fmt.Errorf("process %d: %w", pid, ErrNotProxy)
+	}
+	if err != nil && !errors.Is(err, syscall.ESRCH) {
+		return fmt.Errorf("sending SIGTERM to proxy process %d: %w", pid, err)
+	}
+	deadline := time.Now().Add(timeout)
+	for process.IsProcessRunning(pid) {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("proxy process %d still runs %s after SIGTERM", pid, timeout)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return nil
 }
 
 // StopDaemon SIGTERMs the proxy PID recorded in state, with a SIGKILL

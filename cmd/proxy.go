@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -144,13 +145,17 @@ Use --https to enable HTTPS with auto-generated certificates, or
 	},
 }
 
+// signalProxy sends a signal to the proxy process. Tests replace it.
+var signalProxy = syscall.Kill
+
 var proxyStopCmd = &cobra.Command{
 	Use:   "stop",
 	Short: "Stop the reverse proxy",
 	Long: `Stop a running reverse proxy process.
 
-Sends SIGTERM to the proxy process recorded in the state file
-and updates the state to stopped.`,
+Sends SIGTERM to the proxy process recorded in the state file, waits until
+the process has ended, and updates the state to stopped. If the process does
+not end in time, the command reports it, leaves it running, and fails.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		stateDir := filepath.Join(commonRoot, ".portree")
 		store, err := state.NewFileStore(stateDir)
@@ -168,12 +173,13 @@ and updates the state to stopped.`,
 		}
 
 		if st.Proxy.PID > 0 && st.Proxy.Status == state.StatusRunning {
-			// Send SIGTERM to the proxy process.
-			proc, err := os.FindProcess(st.Proxy.PID)
-			if err == nil {
-				if sigErr := proc.Signal(syscall.SIGTERM); sigErr != nil {
-					logging.Warn("failed to send SIGTERM to proxy process %d: %v", st.Proxy.PID, sigErr)
-				}
+			proxyPID := st.Proxy.PID
+			stopErr := proxy.StopAndWait(signalProxy, proxyPID, proxy.StopTimeout(len(cfg.Services)))
+			stale := errors.Is(stopErr, proxy.ErrNotProxy)
+			if stale {
+				logging.Warn("clearing the stale proxy record: process %d belongs to another user", proxyPID)
+			} else if stopErr != nil {
+				return stopErr
 			}
 
 			if err := store.WithLock(func() error {
@@ -181,13 +187,21 @@ and updates the state to stopped.`,
 				if e != nil {
 					return e
 				}
+				if st.Proxy.PID != proxyPID {
+					// The proxy recorded its own stop, or a new one has started.
+					return nil
+				}
 				st.Proxy = state.ProxyState{Status: state.StatusStopped}
 				return store.Save(st)
 			}); err != nil {
 				logging.Warn("failed to update proxy state: %v", err)
 			}
 
-			fmt.Println("Proxy stopped.")
+			if stale {
+				fmt.Println("Proxy is not running.")
+			} else {
+				fmt.Println("Proxy stopped.")
+			}
 		} else {
 			fmt.Println("Proxy is not running.")
 		}
