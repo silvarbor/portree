@@ -59,8 +59,8 @@ type ProxyStatus struct {
 	Ports   []int `json:"ports,omitempty"`
 	HTTPS   bool  `json:"https"`
 	Healthy bool  `json:"healthy"`
-	// Unverified is true when a process has the recorded PID, but the record does
-	// not show whether it is the proxy. Running is then true as well.
+	// Unverified is true when a process has the recorded PID, but its start time
+	// could not be compared. Running is then true as well.
 	Unverified bool `json:"unverified,omitempty"`
 }
 

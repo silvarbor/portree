@@ -27,7 +27,7 @@ import (
 // via git.MainWorktreeRoot).
 //
 // When a process has the recorded PID but cannot be verified, the ports decide.
-// A running proxy holds them, so free ports mean that it is not the proxy.
+// When all of them are free, that process does not serve them, so a proxy starts.
 func EnsureRunning(commonRoot string, https bool, ports []int) error {
 	stateDir := filepath.Join(commonRoot, ".portree")
 	store, err := state.NewFileStore(stateDir)

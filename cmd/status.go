@@ -148,7 +148,7 @@ func emitStatusHuman(statuses []status.WorktreeStatus) error {
 			ports[i] = fmt.Sprintf("%d", p)
 		}
 		if ws.Proxy.Unverified {
-			fmt.Printf("  ? unverified (PID %d): the proxy record holds no usable start time, so this may be another process\n", ws.Proxy.PID)
+			fmt.Printf("  ? unverified (PID %d): this may be the proxy or another process\n", ws.Proxy.PID)
 		} else {
 			fmt.Printf("  ✓ running (PID %d)\n", ws.Proxy.PID)
 		}

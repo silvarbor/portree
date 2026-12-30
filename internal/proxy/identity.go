@@ -18,8 +18,9 @@ const (
 	Running
 	// Stale means that another process has received the recorded PID.
 	Stale
-	// Unverified means that a process has the recorded PID, but nothing shows
-	// whether it is the proxy. Such a process is never signaled.
+	// Unverified means that a process has the recorded PID, but its start time
+	// cannot be compared: the record holds none, or the system did not return the
+	// one of the process. The commands that end the proxy send it no signal.
 	Unverified
 )
 
@@ -43,6 +44,6 @@ func Identify(record state.ProxyState) Identity {
 
 // UnverifiedMessage tells the user why the process is left alone and what to do.
 func UnverifiedMessage(pid int) string {
-	return fmt.Sprintf("cannot tell whether process %d is the proxy, because the proxy record holds no usable start time; "+
+	return fmt.Sprintf("cannot tell whether process %d is the proxy, because its start time is missing from the proxy record or could not be read from the system; "+
 		"no signal was sent. If it is the proxy, end it with `kill %d`", pid, pid)
 }

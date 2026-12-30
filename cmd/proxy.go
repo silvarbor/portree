@@ -167,8 +167,8 @@ Sends SIGTERM to the proxy process recorded in the state file, waits until
 the process has ended, and updates the state to stopped. If the process does
 not end in time, the command reports it, leaves it running, and fails.
 
-A recorded process that is not the proxy gets no signal. When the record does
-not show whether it is the proxy, the command says so and fails.`,
+A recorded process that is not the proxy gets no signal. When the command
+cannot tell whether it is the proxy, it says so and fails.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		stateDir := filepath.Join(commonRoot, ".portree")
 		store, err := state.NewFileStore(stateDir)

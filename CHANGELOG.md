@@ -22,8 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A stale proxy record no longer makes portree act on another process that received the PID of the proxy. The record now holds the start time of the process, and `proxy stop`, `down --release-proxy`, `up --ensure-proxy`, `reset --proxy-port`, `status`, `ls` and the dashboard compare it. A proxy that an older version started has no start time in its record: portree sends it no signal, so end it once with `kill`
-- `down --release-proxy` and the dashboard let the proxy finish open requests instead of killing it after 5 seconds
+- portree no longer takes another process for the proxy when that process received the PID of an earlier one. The proxy record now holds the start time of the process. The commands that end or report the proxy compare it: `proxy stop`, `down --release-proxy`, `up --ensure-proxy`, `reset --proxy-port`, `status`, `ls` and the dashboard. A proxy that an older version started has no start time in its record: `proxy stop` and `down --release-proxy` send it no signal, so end it once with `kill`
+- `down --release-proxy` and the dashboard wait for the proxy to shut down instead of killing it after 5 seconds
 - Process lifecycle race: `done` channel now initialized before `cmd.Start()`
 - Double `cmd.Wait()` crash replaced with single-goroutine done channel
 - File descriptor leak in proxy server (listeners now tracked and closed)

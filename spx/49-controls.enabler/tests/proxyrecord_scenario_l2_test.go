@@ -101,7 +101,7 @@ const (
 	proxyAddr  = "127.0.0.1:19000"
 )
 
-// TestStaleProxyRecordSignalsNoProcess checks each command that ends the proxy
+// TestStaleProxyRecordSignalsNoProcess checks the two commands that end the proxy
 // against a record whose PID belongs to another process of the same user.
 func TestStaleProxyRecordSignalsNoProcess(t *testing.T) {
 	for _, args := range [][]string{

@@ -15,8 +15,8 @@ import (
 )
 
 // TestProxyStopReturnsAfterProxyExit holds a request open through the proxy, so
-// that the proxy needs a measurable time to shut down. Each command that ends the
-// proxy must let it finish by itself and return only once its process has ended.
+// that the proxy needs a measurable time to shut down. Both commands must let it
+// finish by itself and return only once its process has ended.
 func TestProxyStopReturnsAfterProxyExit(t *testing.T) {
 	for _, args := range [][]string{
 		{"proxy", "stop"},
@@ -57,6 +57,31 @@ func TestProxyStopReturnsAfterProxyExit(t *testing.T) {
 				t.Errorf("the proxy did not finish its shutdown; log: %s", log)
 			}
 		})
+	}
+}
+
+// TestEndingProxyKeepsRecordOfNewerProxy checks that a proxy which ends does not
+// clear a record that names another proxy.
+func TestEndingProxyKeepsRecordOfNewerProxy(t *testing.T) {
+	mainDir := setupTestRepo(t)
+	if _, stderr, code := runPortree(t, mainDir, "up", "--ensure-proxy"); code != 0 {
+		t.Fatalf("up --ensure-proxy: %d, %s", code, stderr)
+	}
+	_, proxyPID := readProxyState(t, mainDir)
+	runPortree(t, mainDir, "down", "--all")
+
+	newer := os.Getpid()
+	writeProxyRecord(t, mainDir, newer, "newer")
+	if err := syscall.Kill(proxyPID, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	waitForExit(proxyPID, 10*time.Second)
+
+	if err := syscall.Kill(proxyPID, 0); err == nil {
+		t.Fatalf("proxy process %d did not end", proxyPID)
+	}
+	if status, recorded := readProxyState(t, mainDir); status != "running" || recorded != newer {
+		t.Errorf("proxy record = %q, %d, want the newer one of process %d", status, recorded, newer)
 	}
 }
 

@@ -22,7 +22,7 @@ func TestProxyStopClearsRecordOfForeignProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// PID 1 is always alive and belongs to root.
+	// PID 1 is always alive, and its start time differs from the recorded one.
 	if err := store.Save(&state.State{
 		Proxy: state.ProxyState{PID: 1, Status: state.StatusRunning, ProcessStart: "earlier"},
 	}); err != nil {
