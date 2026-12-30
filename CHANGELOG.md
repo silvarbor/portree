@@ -22,7 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `portree down` and the dashboard no longer take whatever process has the recorded PID for the service. After a restart of the computer it can be another one. The record of a service now holds the start time of its process, and a process with another start time gets no signal. `up`, `down`, `status`, `ls`, `doctor` and the dashboard compare it. A record of an older version holds no start time. Its process counts as the service when a process of its group listens on the recorded port, and as `unverified` otherwise: portree leaves it alone and says what to do
+- `portree down` and the dashboard no longer take whatever process has the recorded PID for the service. After a restart of the computer it can be another one. The record of a service now holds the start time of its process, and `up`, `down`, `status`, `ls`, `doctor` and the dashboard compare it. `up` and `down` clear the record of another process, and that process gets no signal. A record of an older version holds no start time. Its process counts as the service when it leads a process group and `lsof` finds a process of that group listening on the recorded port. When nothing shows whether the process is the service, the service is `unverified`: portree leaves the process and its record alone, and `down` says what to do
+- The dashboard no longer signals another process that received the PID of a service that the dashboard started and that has ended
 - `up` and `down` exit non-zero when a service could not be started or stopped
 - `down` counts only the services it stopped
 - Messages no longer write over the dashboard. They go to `.portree/logs/dashboard.log`

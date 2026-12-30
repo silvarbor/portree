@@ -144,7 +144,7 @@ portree open --service backend  # Opens http://main.localhost:8000
 | `portree down --all`                | Stop services for every worktree                                                       |
 | `portree down --service <name>`     | Stop a single named service only                                                       |
 | `portree down --prune`              | Remove orphaned and stale state entries (no live process is signalled)                 |
-| `portree down --release-proxy`      | Stop the shared proxy only if no other worktree still has running services             |
+| `portree down --release-proxy`      | Stop the shared proxy only if no worktree still has a running or unverified service    |
 | `portree ls`                        | List worktrees, services, ports, status, PIDs, and proxy URLs (with reachability)      |
 | `portree ls --json`                 | Same, as JSON for scripts and agents (includes `url`, `direct_url`, `reachable`)       |
 | `portree reset`                     | Hunt down and kill any process bound to the current worktree's allocated service ports |
@@ -436,7 +436,8 @@ portree completion powershell > portree.ps1
 ### Stale processes
 
 - Run `portree doctor` to detect stale PIDs in the state file. The output names `portree down --prune` as the command that clears them.
-- `portree down --prune` reaps stale entries (status `running`, but the process has ended or another process has its PID) and removes orphaned worktree entries — without signalling any live process. Compose with `--all` to also stop every worktree's services in the same call.
+- `portree down --prune` reaps stale entries (status `running`, but the process has ended or its PID now belongs to another process, as the start time shows) and removes orphaned worktree entries — without signalling any live process. Compose with `--all` to also stop every worktree's services in the same call.
+- A service is `unverified` when portree cannot tell whether the process with the recorded PID is the service. `up`, `down` and `down --prune` leave that process and its record alone. `portree down` says why and what to do.
 - `portree reset` is the heavy hammer: kills any process bound to the current worktree's allocated ports, regardless of state.
 
 ### Proxy not routing correctly

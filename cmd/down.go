@@ -203,6 +203,6 @@ func init() {
 	downCmd.Flags().BoolVar(&downAll, "all", false, "Stop services for all worktrees")
 	downCmd.Flags().StringVar(&downService, "service", "", "Stop only a specific service")
 	downCmd.Flags().BoolVar(&downPrune, "prune", false, "Remove state entries for deleted worktrees and reap stale entries")
-	downCmd.Flags().BoolVar(&downReleaseProxy, "release-proxy", false, "Stop the shared proxy iff no other worktree has running services")
+	downCmd.Flags().BoolVar(&downReleaseProxy, "release-proxy", false, "Stop the shared proxy iff no worktree still has a running or unverified service")
 	rootCmd.AddCommand(downCmd)
 }
