@@ -335,6 +335,56 @@ func TestModelUpdate_ToggleProxy(t *testing.T) {
 	// the real binary; here we just confirm the key wires through to a command.
 }
 
+// TestToggleProxyComparesRecord checks that `p` signals no process that is not
+// known to be the proxy. This test process stands for the recorded one: a signal
+// would end the test run.
+func TestToggleProxyComparesRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name, start string
+		running     bool
+	}{
+		{"stale", "earlier", false},
+		{"unverified", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := testModel(t, nil)
+			m.commonRoot = t.TempDir()
+			store, err := state.NewFileStore(filepath.Join(m.commonRoot, ".portree"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.store = store
+			record := state.ProxyState{PID: os.Getpid(), Status: state.StatusRunning, ProcessStart: tc.start}
+			if err := store.Save(&state.State{Proxy: record}); err != nil {
+				t.Fatal(err)
+			}
+
+			updated, _ := m.Update(StatusUpdateMsg{})
+			m = mustModel(t, updated)
+			if m.proxyRunning != tc.running {
+				t.Errorf("proxyRunning = %v, want %v", m.proxyRunning, tc.running)
+			}
+
+			// The record can go stale after the last refresh, so stop from there.
+			m.proxyRunning = true
+			result, ok := m.toggleProxy().(ActionResultMsg)
+			if !ok {
+				t.Fatal("toggleProxy() returned no ActionResultMsg")
+			}
+			if result.IsError != tc.running {
+				t.Errorf("result = %+v, want an error only for an unverified record", result)
+			}
+			st, err := store.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kept := st.Proxy == record; kept != tc.running {
+				t.Errorf("record = %+v, want it cleared only when stale", st.Proxy)
+			}
+		})
+	}
+}
+
 func TestSelectedRow(t *testing.T) {
 	t.Run("valid cursor", func(t *testing.T) {
 		rows := []ServiceRow{

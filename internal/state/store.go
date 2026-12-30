@@ -33,6 +33,9 @@ type ProxyState struct {
 	PID    int    `json:"pid"`
 	Status string `json:"status"`
 	HTTPS  bool   `json:"https,omitempty"`
+	// ProcessStart tells the proxy from a later process with the same PID.
+	// Records of older versions do not hold it.
+	ProcessStart string `json:"process_start,omitempty"`
 }
 
 // State represents the full persisted state.

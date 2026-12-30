@@ -110,7 +110,11 @@ var upCmd = &cobra.Command{
 		}
 
 		if upEnsureProxy {
-			if err := proxy.EnsureRunning(commonRoot, upProxyHTTPS); err != nil {
+			ports := make([]int, 0, len(cfg.Services))
+			for _, svc := range cfg.Services {
+				ports = append(ports, svc.ProxyPort)
+			}
+			if err := proxy.EnsureRunning(commonRoot, upProxyHTTPS, ports); err != nil {
 				return err
 			}
 		}

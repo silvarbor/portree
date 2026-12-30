@@ -25,28 +25,34 @@ import (
 //
 // commonRoot must be the canonical state-and-config root (typically resolved
 // via git.MainWorktreeRoot).
-func EnsureRunning(commonRoot string, https bool) error {
+//
+// When a process has the recorded PID but cannot be verified, the ports decide.
+// A running proxy holds them, so free ports mean that it is not the proxy.
+func EnsureRunning(commonRoot string, https bool, ports []int) error {
 	stateDir := filepath.Join(commonRoot, ".portree")
 	store, err := state.NewFileStore(stateDir)
 	if err != nil {
 		return fmt.Errorf("creating state store: %w", err)
 	}
 
-	// Check current proxy state.
-	var current state.ProxyState
-	if err := store.WithLock(func() error {
-		st, err := store.Load()
-		if err != nil {
-			return err
-		}
-		current = st.Proxy
-		return nil
-	}); err != nil {
+	record, err := loadRecord(store)
+	if err != nil {
 		return err
 	}
-	if current.Status == state.StatusRunning && current.PID > 0 && process.IsProcessRunning(current.PID) {
-		logging.Info("Proxy already running (PID %d)", current.PID)
+	switch Identify(record) {
+	case Running:
+		logging.Info("Proxy already running (PID %d)", record.PID)
 		return nil
+	case Stale:
+		logging.Warn("replacing the stale proxy record: process %d is not the proxy", record.PID)
+	case Unverified:
+		for _, port := range ports {
+			if !process.IsPortAvailable(port) {
+				logging.Warn("%s", UnverifiedMessage(record.PID))
+				logging.Warn("port %d is in use, so no new proxy was started", port)
+				return nil
+			}
+		}
 	}
 
 	// Prepare log file before spawning the daemon.
@@ -101,7 +107,7 @@ func EnsureRunning(commonRoot string, https bool) error {
 			if err != nil {
 				return err
 			}
-			if st.Proxy.Status == state.StatusRunning && st.Proxy.PID > 0 && process.IsProcessRunning(st.Proxy.PID) {
+			if st.Proxy.Status == state.StatusRunning && st.Proxy.PID == daemon.Process.Pid {
 				ready = true
 				pid = st.Proxy.PID
 			}
@@ -118,8 +124,9 @@ func EnsureRunning(commonRoot string, https bool) error {
 // ReleaseIfUnused stops the proxy iff no worktree currently has running
 // services. The calling site is responsible for stopping its own services
 // before invoking this — only services that remain alive after that count
-// toward "still in use".
-func ReleaseIfUnused(commonRoot string) error {
+// toward "still in use". listeners is the number of proxy ports, which sets how
+// long the proxy may take to end.
+func ReleaseIfUnused(commonRoot string, listeners int) error {
 	stateDir := filepath.Join(commonRoot, ".portree")
 	store, err := state.NewFileStore(stateDir)
 	if err != nil {
@@ -149,7 +156,16 @@ func ReleaseIfUnused(commonRoot string) error {
 		return nil
 	}
 
-	return StopDaemon(store)
+	stopped, err := Stop(store, syscall.Kill, StopTimeout(listeners))
+	if err != nil {
+		return err
+	}
+	if stopped {
+		logging.Info("Proxy stopped.")
+	} else {
+		logging.Info("Proxy not running.")
+	}
+	return nil
 }
 
 // StopTimeout returns how long a proxy with the given number of listeners may
@@ -160,72 +176,76 @@ func StopTimeout(listeners int) time.Duration {
 	return time.Duration(listeners+1) * shutdownTimeout
 }
 
-// ErrNotProxy reports that the recorded PID belongs to a process this user may
-// not signal. The proxy runs as this user, so that process is not the proxy.
-var ErrNotProxy = errors.New("not the proxy")
+// SignalFunc sends a signal to a process. It is syscall.Kill outside tests.
+type SignalFunc func(pid int, sig syscall.Signal) error
 
-// StopAndWait sends SIGTERM to the proxy process through signal, which is
-// syscall.Kill outside tests, and returns once the process has ended. A process
-// that still runs after the timeout is left running and reported as an error.
-func StopAndWait(signal func(int, syscall.Signal) error, pid int, timeout time.Duration) error {
-	err := signal(pid, syscall.SIGTERM)
-	if errors.Is(err, syscall.EPERM) {
-		return fmt.Errorf("process %d: %w", pid, ErrNotProxy)
+// Stop ends the recorded proxy and clears its record. It reports whether a
+// proxy was ended. It sends SIGTERM only to a process that is known to be the
+// proxy, and returns once that process has ended. A proxy that still runs after
+// the timeout is left running and reported as an error, and so is a process that
+// cannot be verified.
+func Stop(store *state.FileStore, signal SignalFunc, timeout time.Duration) (bool, error) {
+	record, err := loadRecord(store)
+	if err != nil {
+		return false, err
 	}
-	if err != nil && !errors.Is(err, syscall.ESRCH) {
-		return fmt.Errorf("sending SIGTERM to proxy process %d: %w", pid, err)
+	switch Identify(record) {
+	case NotRunning:
+		return false, clearRecord(store, record)
+	case Stale:
+		logging.Warn("clearing the stale proxy record: process %d is not the proxy", record.PID)
+		return false, clearRecord(store, record)
+	case Unverified:
+		return false, errors.New(UnverifiedMessage(record.PID))
+	}
+
+	if err := signal(record.PID, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return false, fmt.Errorf("sending SIGTERM to proxy process %d: %w", record.PID, err)
 	}
 	deadline := time.Now().Add(timeout)
-	for process.IsProcessRunning(pid) {
+	// Unverified means here that the start time could not be read this time, which
+	// does not show that the process has ended.
+	for identity := Running; identity == Running || identity == Unverified; identity = Identify(record) {
 		if time.Now().After(deadline) {
-			return fmt.Errorf("proxy process %d still runs %s after SIGTERM", pid, timeout)
+			return false, fmt.Errorf("proxy process %d still runs %s after SIGTERM", record.PID, timeout)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	return nil
+	return true, clearRecord(store, record)
 }
 
-// StopDaemon SIGTERMs the proxy PID recorded in state, with a SIGKILL
-// fallback after a grace window, then writes a stopped record.
-func StopDaemon(store *state.FileStore) error {
-	var proxyPID int
-	if err := store.WithLock(func() error {
+func loadRecord(store *state.FileStore) (state.ProxyState, error) {
+	var record state.ProxyState
+	err := store.WithLock(func() error {
 		st, err := store.Load()
 		if err != nil {
 			return err
 		}
-		proxyPID = st.Proxy.PID
+		record = st.Proxy
 		return nil
-	}); err != nil {
-		return err
+	})
+	if err != nil {
+		return record, fmt.Errorf("loading proxy state: %w", err)
 	}
-	if proxyPID == 0 || !process.IsProcessRunning(proxyPID) {
-		logging.Info("Proxy not running.")
-		return nil
-	}
+	return record, nil
+}
 
-	_ = syscall.Kill(proxyPID, syscall.SIGTERM)
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if !process.IsProcessRunning(proxyPID) {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if process.IsProcessRunning(proxyPID) {
-		_ = syscall.Kill(proxyPID, syscall.SIGKILL)
-	}
-
-	if err := store.WithLock(func() error {
+// clearRecord marks the proxy as stopped, unless the record has changed since it
+// was read: the proxy records its own stop, and a new proxy may have started.
+func clearRecord(store *state.FileStore, record state.ProxyState) error {
+	err := store.WithLock(func() error {
 		st, err := store.Load()
 		if err != nil {
 			return err
+		}
+		if st.Proxy != record || record.Status != state.StatusRunning {
+			return nil
 		}
 		st.Proxy = state.ProxyState{Status: state.StatusStopped}
 		return store.Save(st)
-	}); err != nil {
-		return err
+	})
+	if err != nil {
+		return fmt.Errorf("updating proxy state: %w", err)
 	}
-	logging.Info("Proxy stopped.")
 	return nil
 }

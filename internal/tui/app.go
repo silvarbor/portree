@@ -117,7 +117,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if e != nil {
 				return e
 			}
-			m.proxyRunning = st.Proxy.Status == state.StatusRunning && st.Proxy.PID > 0 && process.IsProcessRunning(st.Proxy.PID)
+			identity := proxy.Identify(st.Proxy)
+			m.proxyRunning = identity == proxy.Running || identity == proxy.Unverified
 			return nil
 		}); err != nil {
 			logging.Warn("failed to load proxy state: %v", err)
@@ -281,12 +282,12 @@ func (m *Model) startSelected() tea.Msg {
 // services.
 func (m *Model) toggleProxy() tea.Msg {
 	if m.proxyRunning {
-		if err := proxy.ReleaseIfUnused(m.commonRoot); err != nil {
+		if err := proxy.ReleaseIfUnused(m.commonRoot, len(m.proxyPorts)); err != nil {
 			return ActionResultMsg{Message: fmt.Sprintf("Error releasing proxy: %v", err), IsError: true}
 		}
 		return ActionResultMsg{Message: "Proxy release requested"}
 	}
-	if err := proxy.EnsureRunning(m.commonRoot, false); err != nil {
+	if err := proxy.EnsureRunning(m.commonRoot, false, m.proxyPorts); err != nil {
 		return ActionResultMsg{Message: fmt.Sprintf("Error starting proxy: %v", err), IsError: true}
 	}
 	return ActionResultMsg{Message: "Proxy started"}

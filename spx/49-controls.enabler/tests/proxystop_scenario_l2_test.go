@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -12,34 +15,48 @@ import (
 )
 
 // TestProxyStopReturnsAfterProxyExit holds a request open through the proxy, so
-// that the proxy needs a measurable time to shut down, and checks that
-// `portree proxy stop` returns only once the proxy process has ended.
+// that the proxy needs a measurable time to shut down. Each command that ends the
+// proxy must let it finish by itself and return only once its process has ended.
 func TestProxyStopReturnsAfterProxyExit(t *testing.T) {
-	mainDir := setupTestRepo(t)
+	for _, args := range [][]string{
+		{"proxy", "stop"},
+		{"down", "--release-proxy"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			mainDir := setupTestRepo(t)
 
-	if _, stderr, code := runPortree(t, mainDir, "up", "--ensure-proxy"); code != 0 {
-		t.Fatalf("up --ensure-proxy: %d, %s", code, stderr)
-	}
-	proxyPID, ok := waitForProxyStatus(t, mainDir, "running", 3*time.Second)
-	t.Cleanup(func() {
-		runPortree(t, mainDir, "proxy", "stop")
-		waitForExit(proxyPID, 10*time.Second)
-		runPortree(t, mainDir, "down", "--all")
-	})
-	if !ok {
-		t.Fatal("proxy did not start")
-	}
+			if _, stderr, code := runPortree(t, mainDir, "up", "--ensure-proxy"); code != 0 {
+				t.Fatalf("up --ensure-proxy: %d, %s", code, stderr)
+			}
+			proxyPID, ok := waitForProxyStatus(t, mainDir, "running", 3*time.Second)
+			t.Cleanup(func() {
+				runPortree(t, mainDir, "proxy", "stop")
+				waitForExit(proxyPID, 10*time.Second)
+				runPortree(t, mainDir, "down", "--all")
+			})
+			if !ok {
+				t.Fatal("proxy did not start")
+			}
 
-	holdRequestThroughProxy(t, mainDir)
+			holdRequestThroughProxy(t, mainDir)
 
-	if _, stderr, code := runPortree(t, mainDir, "proxy", "stop"); code != 0 {
-		t.Fatalf("proxy stop: %d, %s", code, stderr)
-	}
-	if err := syscall.Kill(proxyPID, 0); err == nil {
-		t.Errorf("proxy process %d still runs after `proxy stop` returned", proxyPID)
-	}
-	if status, _ := readProxyState(t, mainDir); status != "stopped" {
-		t.Errorf("proxy status = %q after `proxy stop`, want %q", status, "stopped")
+			if _, stderr, code := runPortree(t, mainDir, args...); code != 0 {
+				t.Fatalf("exit %d, stderr: %s", code, stderr)
+			}
+			if err := syscall.Kill(proxyPID, 0); err == nil {
+				t.Errorf("proxy process %d still runs after the command returned", proxyPID)
+			}
+			if status, _ := readProxyState(t, mainDir); status != "stopped" {
+				t.Errorf("proxy status = %q, want %q", status, "stopped")
+			}
+			log, err := os.ReadFile(filepath.Join(mainDir, ".portree", "logs", "proxy.log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(log), "Proxy stopped.") {
+				t.Errorf("the proxy did not finish its shutdown; log: %s", log)
+			}
+		})
 	}
 }
 

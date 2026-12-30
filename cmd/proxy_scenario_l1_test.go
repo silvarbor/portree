@@ -11,9 +11,9 @@ import (
 	"github.com/fairy-pitta/portree/internal/state"
 )
 
-// TestProxyStopClearsRecordOfForeignProcess checks that a recorded PID which
-// this user may not signal is treated as a stale record. The signal call is
-// injected, so the test needs no process of a second user.
+// TestProxyStopClearsRecordOfForeignProcess checks that a recorded PID which now
+// belongs to a process of another user is treated as a stale record. The signal
+// call is injected, so the test shows that no signal is sent.
 func TestProxyStopClearsRecordOfForeignProcess(t *testing.T) {
 	dir := setupTestRepo(t)
 	resetRootCmd()
@@ -22,10 +22,9 @@ func TestProxyStopClearsRecordOfForeignProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// This process is alive, so only the refused signal marks the record stale.
-	recorded := os.Getpid()
+	// PID 1 is always alive and belongs to root.
 	if err := store.Save(&state.State{
-		Proxy: state.ProxyState{PID: recorded, Status: state.StatusRunning},
+		Proxy: state.ProxyState{PID: 1, Status: state.StatusRunning, ProcessStart: "earlier"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -48,8 +47,8 @@ func TestProxyStopClearsRecordOfForeignProcess(t *testing.T) {
 	if stopErr != nil {
 		t.Errorf("proxy stop failed: %v", stopErr)
 	}
-	if len(signaled) != 1 || signaled[0] != recorded {
-		t.Errorf("signaled %v, want [%d]", signaled, recorded)
+	if len(signaled) != 0 {
+		t.Errorf("signaled %v, want no process", signaled)
 	}
 	if !strings.Contains(stderr, "stale proxy record") {
 		t.Errorf("stderr %q does not warn about the stale proxy record", stderr)
