@@ -134,6 +134,10 @@ func recoveryMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// ForwardedHeader stands on every answer that the proxy forwards from a service, and
+// on none of its own, such as the 404 for an unknown slug. It tells the two apart.
+const ForwardedHeader = "X-Portree-Forwarded"
+
 // handler returns an http.Handler for a specific proxy port.
 func (p *ProxyServer) handler(proxyPort int) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -164,6 +168,10 @@ func (p *ProxyServer) handler(proxyPort int) http.Handler {
 				pr.SetURL(target)
 				pr.Out.Host = r.Host
 				pr.Out.Header.Set("X-Forwarded-Host", r.Host)
+			},
+			ModifyResponse: func(resp *http.Response) error {
+				resp.Header.Set(ForwardedHeader, "1")
+				return nil
 			},
 		}
 		proxy.ServeHTTP(w, r)

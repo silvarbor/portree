@@ -117,7 +117,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if e != nil {
 				return e
 			}
-			m.proxyRunning = st.Proxy.Status == state.StatusRunning && st.Proxy.PID > 0 && process.IsProcessRunning(st.Proxy.PID)
+			m.proxyRunning = status.ProxyRunning(st.Proxy)
 			return nil
 		}); err != nil {
 			logging.Warn("failed to load proxy state: %v", err)

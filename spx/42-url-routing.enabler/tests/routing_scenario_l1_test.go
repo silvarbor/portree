@@ -14,6 +14,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -104,6 +106,61 @@ func TestProxyForwardsRequestToUpstream(t *testing.T) {
 	if string(body) != "hello from upstream" {
 		t.Errorf("proxy response body = %q, want 'hello from upstream'", body)
 	}
+}
+
+// TestProxyMarksOnlyForwardedAnswers verifies that the answers of a service can be told
+// from those of the proxy, whatever their status is.
+func TestProxyMarksOnlyForwardedAnswers(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		status, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/"))
+		w.WriteHeader(status)
+	}))
+	defer upstream.Close()
+	var backendPort int
+	_, _ = fmt.Sscanf(upstream.Listener.Addr().String(), "127.0.0.1:%d", &backendPort)
+
+	proxyPort := freePort(t)
+	srv, _ := setupProxy(t, backendPort, proxyPort)
+	if err := srv.Start(map[string]int{"web": proxyPort}); err != nil {
+		t.Fatalf("Start() error: %v", err)
+	}
+	defer func() { _ = srv.Stop() }()
+
+	// Without a resolver the proxy panics on every known host and answers 500 itself.
+	panicPort := freePort(t)
+	panicking := proxy.NewProxyServer(nil, nil)
+	if err := panicking.Start(map[string]int{"web": panicPort}); err != nil {
+		t.Fatalf("Start() error: %v", err)
+	}
+	defer func() { _ = panicking.Stop() }()
+
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	checkAt := func(port int, host, path string, wantStatus int, wantMark bool) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodHead, fmt.Sprintf("http://127.0.0.1:%d%s", port, path), nil)
+		req.Host = host
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		marked := resp.Header.Get(proxy.ForwardedHeader) != ""
+		if resp.StatusCode != wantStatus || marked != wantMark {
+			t.Errorf("%s%s: status %d, marked %v, want %d, %v", host, path, resp.StatusCode, marked, wantStatus, wantMark)
+		}
+	}
+	check := func(host, path string, wantStatus int, wantMark bool) {
+		t.Helper()
+		checkAt(proxyPort, host, path, wantStatus, wantMark)
+	}
+	for _, status := range []int{200, 302, 401, 404, 500, 502} {
+		check("main.localhost", fmt.Sprintf("/%d", status), status, true)
+	}
+	check("unknown.localhost", "/200", http.StatusNotFound, false)
+	check("localhost", "/200", http.StatusBadRequest, false)
+	checkAt(panicPort, "main.localhost", "/200", http.StatusInternalServerError, false)
+	upstream.Close()
+	check("main.localhost", "/200", http.StatusBadGateway, false)
 }
 
 // generateTestCert creates a self-signed ECDSA certificate for 127.0.0.1/localhost,

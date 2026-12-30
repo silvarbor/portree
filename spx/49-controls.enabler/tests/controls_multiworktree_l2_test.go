@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/fairy-pitta/portree/internal/proxy"
 )
 
 // commitConfig commits .portree.toml so it appears in linked worktrees that
@@ -652,13 +654,15 @@ func TestLsShowsProxyURLAndReachability(t *testing.T) {
 	t.Cleanup(func() { runPortree(t, mainDir, "down") })
 
 	// Stand up an HTTP server on the configured proxy_port (19000) responding
-	// 200 to HEAD. We then mark the proxy as running in state.json so ls's
-	// URL-rendering path is triggered, and the probe sees a real listener.
+	// 200 to HEAD, as the proxy does for a service that answers. We then mark
+	// the proxy as running in state.json so ls's URL-rendering path is
+	// triggered, and the probe sees a real listener.
 	listener, err := net.Listen("tcp", "127.0.0.1:19000")
 	if err != nil {
 		t.Skipf("could not bind 127.0.0.1:19000 (left over from another test?): %v", err)
 	}
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(proxy.ForwardedHeader, "1")
 		w.WriteHeader(http.StatusOK)
 	})}
 	go func() { _ = srv.Serve(listener) }()
@@ -705,8 +709,12 @@ func TestLsShowsProxyURLAndReachability(t *testing.T) {
 	if !strings.Contains(tableStdout, ".localhost:19000") {
 		t.Errorf("ls table should include URL on .localhost:19000; got:\n%s", tableStdout)
 	}
-	if !strings.Contains(tableStdout, "URL") {
-		t.Errorf("ls table should include a URL column header when proxy is running; got:\n%s", tableStdout)
+	header, _, _ := strings.Cut(tableStdout, "\n")
+	if url, port := strings.Index(header, "URL"), strings.Index(header, "PORT"); url < 0 || port < url {
+		t.Errorf("ls table should have a URL column before the PORT column when proxy is running; got:\n%s", tableStdout)
+	}
+	if strings.Contains(tableStdout, "(unreachable)") {
+		t.Errorf("ls table should not mark the URL of a service that answers; got:\n%s", tableStdout)
 	}
 }
 

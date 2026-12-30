@@ -33,9 +33,9 @@ type WorktreeStatus struct {
 //
 //   - direct: a TCP connection (or HEAD request) to localhost:port — succeeds
 //     iff the service itself is responding regardless of proxy state.
-//   - proxy: a HEAD request to the proxy URL — succeeds iff the proxy is
-//     running AND can reach the service. A 502 from the proxy means proxy is
-//     alive but upstream isn't.
+//   - proxy: a HEAD request to the proxy URL — succeeds iff the service behind
+//     the proxy answers with a status below 500. An answer of the proxy itself
+//     means that the proxy is alive but reaches no service.
 type ServiceStatus struct {
 	Name            string `json:"name"`
 	Port            int    `json:"port"`
@@ -60,6 +60,12 @@ type ProxyStatus struct {
 	Healthy bool  `json:"healthy"`
 }
 
+// ProxyRunning reports whether the record of the proxy names a process that is alive.
+// A process that received the PID of an ended proxy counts as well.
+func ProxyRunning(record state.ProxyState) bool {
+	return record.Status == state.StatusRunning && record.PID > 0 && process.IsProcessRunning(record.PID)
+}
+
 // Build assembles a WorktreeStatus per non-bare worktree from the loaded
 // state and config. Reachability fields are left at their zero value
 // (unreachable); call Probe to populate them.
@@ -77,7 +83,7 @@ func Build(trees []git.Worktree, cfg *config.Config, st *state.State) []Worktree
 	proxyRunning := false
 	proxyHTTPS := false
 	if st != nil {
-		proxyRunning = st.Proxy.Status == state.StatusRunning && st.Proxy.PID > 0 && process.IsProcessRunning(st.Proxy.PID)
+		proxyRunning = ProxyRunning(st.Proxy)
 		proxyHTTPS = st.Proxy.HTTPS
 	}
 	scheme := "http"

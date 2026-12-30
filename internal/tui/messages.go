@@ -18,8 +18,8 @@ type StatusUpdateMsg struct {
 //
 // URL and Reachable are populated when the proxy is running — URL holds the
 // fully formed proxy URL (`http://{slug}.localhost:{proxy_port}`), Reachable
-// is the result of a HEAD probe against it (true iff the response status is
-// below 500). When the proxy is stopped, URL is empty and Reachable is false.
+// says whether the service behind the proxy answers, as status.Probe decides.
+// When the proxy is stopped, URL is empty and Reachable is false.
 type ServiceRow struct {
 	Branch    string
 	Slug      string

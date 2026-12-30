@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/fairy-pitta/portree/internal/proxy"
 )
 
 // DefaultProbeTimeout is the per-probe deadline used by Probe when the caller
@@ -19,9 +21,9 @@ const DefaultProbeTimeout = 500 * time.Millisecond
 // field is populated from a TCP probe to the first proxy port.
 //
 // A direct probe returns true iff a TCP connection succeeds, regardless of
-// any HTTP response. A proxy probe returns true iff the HEAD request returns
-// any status code below 500 — anything 5xx (502 Bad Gateway from the proxy
-// when the upstream service is dead, 504 Gateway Timeout, etc.) leaves the
+// any HTTP response. A proxy probe returns true iff the service behind the proxy
+// answers with a status code below 500. An answer of the proxy itself, such as the
+// 404 for a service that never ran or the 502 for one that has ended, leaves the
 // service marked unreachable via the proxy.
 //
 // Probe mutates the supplied slice in place. A timeout of zero or less is
@@ -31,16 +33,7 @@ func Probe(statuses []WorktreeStatus, timeout time.Duration) {
 		timeout = DefaultProbeTimeout
 	}
 
-	httpClient := &http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			// Probes target dev servers on `*.localhost` addresses with
-			// auto-generated self-signed certs (per ADR-003). The probe is
-			// loopback-only and never reaches the network — InsecureSkipVerify
-			// is intentional. //nolint:gosec // G402: dev-server probe over loopback
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-		},
-	}
+	httpClient := proxyClient(timeout)
 
 	var wg sync.WaitGroup
 	for i := range statuses {
@@ -72,7 +65,7 @@ func Probe(statuses []WorktreeStatus, timeout time.Duration) {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					statuses[i].Services[j].ProxyReachable = probeHTTP(httpClient, url)
+					statuses[i].Services[j].ProxyReachable = probeProxy(httpClient, url)
 				}()
 			}
 		}
@@ -91,19 +84,58 @@ func probeTCP(port int, timeout time.Duration) bool {
 	return true
 }
 
-// probeHTTP issues a HEAD request and returns true iff the response status is
-// below 500. 5xx (typically 502 from the proxy when upstream is dead) returns
-// false — the URL isn't useful to a caller in that state.
-func probeHTTP(client *http.Client, url string) bool {
+// ProbeProxyURLs reports for each proxy URL whether a service answers through the
+// proxy. An empty URL is not reachable. The requests run in parallel, each within the
+// timeout.
+func ProbeProxyURLs(urls []string, timeout time.Duration) []bool {
+	client := proxyClient(timeout)
+	reachable := make([]bool, len(urls))
+	var wg sync.WaitGroup
+	for i, url := range urls {
+		if url == "" {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			reachable[i] = probeProxy(client, url)
+		}()
+	}
+	wg.Wait()
+	return reachable
+}
+
+func proxyClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			// Probes target dev servers on `*.localhost` addresses with
+			// auto-generated self-signed certs (per ADR-003). The probe is
+			// loopback-only and never reaches the network — InsecureSkipVerify
+			// is intentional. //nolint:gosec // G402: dev-server probe over loopback
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		},
+		// A redirect is the answer of the service. Its target can be any host.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+// probeProxy issues a HEAD request and returns true iff the answer comes from the
+// service behind the proxy and its status is below 500. The proxy marks what it
+// forwards. Its own answers, such as the 404 for an unknown slug, bear no mark.
+func probeProxy(client *http.Client, url string) bool {
 	req, err := http.NewRequest(http.MethodHead, url, nil)
 	if err != nil {
 		return false
 	}
 	resp, err := client.Do(req)
-	if resp != nil {
-		_ = resp.Body.Close()
+	if err != nil {
+		return false
 	}
-	return err == nil && resp.StatusCode < 500
+	_ = resp.Body.Close()
+	return resp.Header.Get(proxy.ForwardedHeader) != "" && resp.StatusCode < 500
 }
 
 // formatURL is shared between status.go and probe.go for URL composition.

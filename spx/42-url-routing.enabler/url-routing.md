@@ -18,4 +18,5 @@ CAN access services by branch name without knowing port numbers
 
 ### Compliance
 
+- ALWAYS: the proxy sets the header `X-Portree-Forwarded` on every answer that it forwards from the port of a service, whatever its status is, and on none of its own answers ([test](tests/routing_scenario_l1_test.go))
 - NEVER: the proxy sets a `WriteTimeout` on HTTP listeners — SSE and chunked streaming (e.g., Vite HMR, webpack dev server) require unlimited write deadlines ([test](tests/routing_compliance_l1_test.go))

@@ -44,7 +44,7 @@
 - **プロキシの自動ライフサイクル** — `up --ensure-proxy` でプロキシをバックグラウンド起動。`down --release-proxy` で他に必要な worktree がない場合のみ停止
 - **サブドメインリバースプロキシ** — `branch-name.localhost:<port>` で任意の worktree にアクセス (`/etc/hosts` の編集不要)
 - **HTTPS プロキシ** — 自動生成証明書またはカスタム証明書による HTTPS 対応。Secure Cookie や Service Worker が必要なローカル開発に
-- **到達性インジケーター** — `portree ls` が各プロキシ URL を probe し、上流が応答しているかを表示
+- **到達性インジケーター** — `portree ls` が各プロキシ URL を probe し、プロキシの背後のサービスが応答しているかを表示
 - **環境変数の自動注入** — `$PORT`、`$PT_BRANCH`、`$PT_BACKEND_URL` 等を自動設定
 - **TUI ダッシュボード** — ターミナル上のインタラクティブ UI でサービスの起動・停止・監視
 - **プロセスライフサイクル管理** — グレースフルシャットダウン (SIGTERM → SIGKILL)、ログファイル、古い PID の自動クリーンアップ
