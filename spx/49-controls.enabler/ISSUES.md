@@ -25,3 +25,9 @@
 **Workaround:** end the process of the service with the `kill` command that `portree down` prints, when it is the service.
 
 **Fix sketch:** add `--service`, as `up` and `down` have it, and name it in the advice.
+
+## `portree doctor` misses listeners on the proxy port on macOS
+
+`checkPortConflicts` in `cmd/doctor.go` binds the proxy port on all addresses. On macOS that succeeds while another process listens on `127.0.0.1`, so `doctor` calls the port available. On Linux the check fails while the proxy of portree itself runs, and `doctor` then exits non-zero.
+
+**Fix sketch:** use the check that defines a free port, and leave out the port when the recorded proxy holds it.

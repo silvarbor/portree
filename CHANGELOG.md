@@ -26,8 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The dashboard no longer signals another process that received the PID of a service that the dashboard started and that has ended
 - `up` and `down` exit non-zero when a service could not be started or stopped
 - `down` counts only the services it stopped
-- `down` and the dashboard also end a child of a service that ignores SIGTERM and outlives the service
-- `portree reset` signals only a process that the output of `lsof` itself shows listening on the port. Before, it took every number in the output for such a process. When the output does not show the listener, `reset` signals nothing, keeps the record and exits non-zero
+- `down` and the dashboard also end a child that outlives its service. A child that still runs after the timeout gets SIGKILL. The timeout is 3 seconds, and 10 seconds for a service that the same dashboard started
+- A port counts as in use when a process listens on it at `127.0.0.1`, `0.0.0.0`, `::1` or `::`. Before, macOS hid every listener that was not on `127.0.0.1` itself
+- `portree reset` signals only a process that the output of `lsof` itself shows listening on the port. Before, it took every number in the output for such a process. When the output shows no listener, or `lsof` prints nothing although the port is in use, `reset` signals nothing, keeps the record and exits non-zero
 - The dashboard shows long messages whole
 - Messages no longer write over the dashboard. They go to `.portree/logs/dashboard.log`
 - Process lifecycle race: `done` channel now initialized before `cmd.Start()`

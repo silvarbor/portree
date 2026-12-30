@@ -4,7 +4,7 @@ PROVIDES CLI commands (`up`, `down`, `ls`, `status`, `open`, `proxy`, `doctor`, 
 SO THAT developers
 CAN manage portree services from the terminal and discover service endpoints programmatically
 
-"Running service", "record of another process" and "unverified service" mean what [Service records](../35-service-management.enabler/service-management.md#service-records) defines.
+"Running service", "record of another process" and "unverified service" mean what [Service records](../35-service-management.enabler/service-management.md#service-records) defines. A port is "in use" or "free" as [Free ports](../28-service-registry.enabler/service-registry.md#free-ports) defines.
 
 ## Assertions
 
@@ -27,8 +27,8 @@ CAN manage portree services from the terminal and discover service endpoints pro
 - Given a process holds a port allocated to one of the current worktree's services, when `portree reset` runs, then that process is terminated and the port is freed ([test](tests/controls_multiworktree_l2_test.go))
 - Given a process holds the configured proxy port and no legitimate proxy is recorded in state, when `portree reset --proxy-port` runs, then that process is terminated and the port is freed ([test](tests/controls_multiworktree_l2_test.go))
 - Given the proxy is running and recorded in state, when `portree reset --proxy-port` runs, then the legitimate proxy PID is preserved and only unrelated listeners are killed ([test](tests/controls_multiworktree_l2_test.go))
-- Given a free service port, when `portree reset` runs, then no process is signaled, the record is cleared, and the command exits 0 ([test](tests/servicerecord_scenario_l2_test.go))
-- Given a port for which the output of `lsof` does not show the listener, when `portree reset` runs, with or without `--proxy-port`, then no process is signaled for that port, the service keeps its record, and the command says why and exits non-zero ([test](tests/servicerecord_scenario_l2_test.go))
+- Given a free service port for which `lsof` prints nothing, when `portree reset` runs, then no process is signaled, the record is cleared, and the command exits 0 ([test](tests/servicerecord_scenario_l2_test.go))
+- Given a port for which `lsof` prints something that shows no listener, whether the port is free or in use, or prints nothing although the port is in use, when `portree reset` runs, with or without `--proxy-port`, then no process is signaled for that port, the service keeps its record, and the command says why and exits non-zero ([test](tests/servicerecord_scenario_l2_test.go))
 - Given an unverified service next to a running one, when the user follows the advice of `portree down` to run `portree reset`, then the listener of the running service ends, the unverified service that does not listen runs on, both records are cleared, and the advice has said so ([test](tests/servicerecord_scenario_l2_test.go))
 - Given the proxy is not running, when `portree up --ensure-proxy` runs, then the proxy starts in the background, registers in state, and accepts connections on its configured port ([test](tests/controls_multiworktree_l2_test.go))
 - Given a linked worktree whose common git directory is a bare repository, when `portree up --ensure-proxy` runs from it, then the proxy starts in the background, registers in the shared state, and keeps serving after that worktree is removed ([test](tests/controls_multiworktree_l2_test.go))
