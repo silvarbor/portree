@@ -16,6 +16,7 @@ import (
 	"github.com/fairy-pitta/portree/internal/git"
 	"github.com/fairy-pitta/portree/internal/logging"
 	"github.com/fairy-pitta/portree/internal/process"
+	"github.com/fairy-pitta/portree/internal/proxy"
 	"github.com/fairy-pitta/portree/internal/state"
 	"github.com/spf13/cobra"
 )
@@ -82,7 +83,12 @@ Use --json to output the result as a JSON array for scripting and automation.`,
 		}
 		sort.Strings(serviceNames)
 
-		entries := buildLsEntries(trees, serviceNames, st, cfg, &st.Proxy)
+		// A record that names no running proxy must not produce proxy URLs.
+		proxyRecord := st.Proxy
+		if identity := proxy.Identify(proxyRecord); identity == proxy.NotRunning || identity == proxy.Stale {
+			proxyRecord = state.ProxyState{}
+		}
+		entries := buildLsEntries(trees, serviceNames, st, cfg, &proxyRecord)
 
 		// Detect orphaned branches: in state but not in worktree list.
 		activeBranches := make(map[string]bool, len(trees))

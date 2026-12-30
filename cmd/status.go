@@ -147,7 +147,11 @@ func emitStatusHuman(statuses []status.WorktreeStatus) error {
 		for i, p := range ws.Proxy.Ports {
 			ports[i] = fmt.Sprintf("%d", p)
 		}
-		fmt.Printf("  ✓ running (PID %d)\n", ws.Proxy.PID)
+		if ws.Proxy.Unverified {
+			fmt.Printf("  ? unverified (PID %d): this may be the proxy or another process\n", ws.Proxy.PID)
+		} else {
+			fmt.Printf("  ✓ running (PID %d)\n", ws.Proxy.PID)
+		}
 		fmt.Printf("    listening  %s\n", strings.Join(ports, ", "))
 		fmt.Printf("    healthy    %s\n", yesNo(ws.Proxy.Healthy))
 	}

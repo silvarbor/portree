@@ -15,6 +15,7 @@ import (
 	"github.com/fairy-pitta/portree/internal/logging"
 	"github.com/fairy-pitta/portree/internal/port"
 	"github.com/fairy-pitta/portree/internal/process"
+	"github.com/fairy-pitta/portree/internal/proxy"
 	"github.com/fairy-pitta/portree/internal/state"
 	"github.com/spf13/cobra"
 )
@@ -114,20 +115,25 @@ After reset, the affected services are marked stopped in state. The next
 			}
 		}
 
+		unverifiedKept := false
 		if resetProxyPort {
-			// Read the legitimate proxy PID once so we don't kill our own proxy.
-			var legitimateProxyPID int
+			// Read the proxy PID once so we kill neither our own proxy nor a
+			// process that may be our proxy.
+			var protectedPID int
+			var record state.ProxyState
 			if err := store.WithLock(func() error {
 				st, e := store.Load()
 				if e != nil {
 					return e
 				}
-				if st.Proxy.Status == state.StatusRunning && st.Proxy.PID > 0 && process.IsProcessRunning(st.Proxy.PID) {
-					legitimateProxyPID = st.Proxy.PID
-				}
+				record = st.Proxy
 				return nil
 			}); err != nil {
-				logging.Warn("failed to read proxy state: %v", err)
+				return fmt.Errorf("reading proxy state: %w", err)
+			}
+			identity := proxy.Identify(record)
+			if identity == proxy.Running || identity == proxy.Unverified {
+				protectedPID = record.PID
 			}
 
 			// Dedupe proxy_port values across services — many configs share one.
@@ -145,8 +151,13 @@ After reset, the affected services are marked stopped in state. The next
 
 			for _, p := range ports {
 				for _, pid := range pidsListeningOn(p) {
-					if pid == legitimateProxyPID {
-						logging.Verbose("Skipping legitimate proxy PID %d on port %d", pid, p)
+					if pid == protectedPID {
+						if identity == proxy.Unverified {
+							unverifiedKept = true
+							logging.Warn("port %d is still in use: %s. To free the port, end it with `kill %d`", p, proxy.UnverifiedMessage(pid), pid)
+						} else {
+							logging.Verbose("Skipping legitimate proxy PID %d on port %d", pid, p)
+						}
 						continue
 					}
 					logging.Info("Killing PID %d holding proxy port %d", pid, p)
@@ -156,9 +167,12 @@ After reset, the affected services are marked stopped in state. The next
 			}
 		}
 
-		if killed == 0 {
-			logging.Info("No processes were holding allocated ports.")
-		} else {
+		switch {
+		case killed == 0 && unverifiedKept:
+			// The warning above says which process still holds the port.
+		case killed == 0:
+			logging.Info("No unrelated processes were holding allocated ports.")
+		default:
 			noun := "processes"
 			if killed == 1 {
 				noun = "process"

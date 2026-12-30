@@ -15,6 +15,7 @@ import (
 	"github.com/fairy-pitta/portree/internal/config"
 	"github.com/fairy-pitta/portree/internal/git"
 	"github.com/fairy-pitta/portree/internal/process"
+	"github.com/fairy-pitta/portree/internal/proxy"
 	"github.com/fairy-pitta/portree/internal/state"
 )
 
@@ -58,6 +59,9 @@ type ProxyStatus struct {
 	Ports   []int `json:"ports,omitempty"`
 	HTTPS   bool  `json:"https"`
 	Healthy bool  `json:"healthy"`
+	// Unverified is true when a process has the recorded PID, but its start time
+	// could not be compared. Running is then true as well.
+	Unverified bool `json:"unverified,omitempty"`
 }
 
 // Build assembles a WorktreeStatus per non-bare worktree from the loaded
@@ -75,9 +79,12 @@ func Build(trees []git.Worktree, cfg *config.Config, st *state.State) []Worktree
 	sort.Strings(serviceNames)
 
 	proxyRunning := false
+	proxyUnverified := false
 	proxyHTTPS := false
 	if st != nil {
-		proxyRunning = st.Proxy.Status == state.StatusRunning && st.Proxy.PID > 0 && process.IsProcessRunning(st.Proxy.PID)
+		identity := proxy.Identify(st.Proxy)
+		proxyUnverified = identity == proxy.Unverified
+		proxyRunning = identity == proxy.Running || proxyUnverified
 		proxyHTTPS = st.Proxy.HTTPS
 	}
 	scheme := "http"
@@ -102,6 +109,8 @@ func Build(trees []git.Worktree, cfg *config.Config, st *state.State) []Worktree
 		Running: proxyRunning,
 		HTTPS:   proxyHTTPS,
 		Ports:   proxyPorts,
+
+		Unverified: proxyUnverified,
 	}
 	if proxyRunning && st != nil {
 		proxyStatus.PID = st.Proxy.PID

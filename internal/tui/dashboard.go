@@ -6,6 +6,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/fairy-pitta/portree/internal/proxy"
 	"github.com/fairy-pitta/portree/internal/state"
 )
 
@@ -138,16 +139,20 @@ func formatURLCell(url string, reachable bool) string {
 }
 
 // renderProxyStatus renders the proxy status line.
-func renderProxyStatus(running bool, ports []int) string {
-	if running {
+func renderProxyStatus(identity proxy.Identity, ports []int) string {
+	switch identity {
+	case proxy.Running:
 		portStrs := make([]string, len(ports))
 		for i, p := range ports {
 			portStrs[i] = fmt.Sprintf(":%d", p)
 		}
 		return proxyRunningStyle.Render(
 			fmt.Sprintf("Proxy: ● running (%s)", strings.Join(portStrs, ", ")))
+	case proxy.Unverified:
+		return proxyStoppedStyle.Render("Proxy: ? unverified (this may be the proxy or another process)")
+	default:
+		return proxyStoppedStyle.Render("Proxy: ○ stopped")
 	}
-	return proxyStoppedStyle.Render("Proxy: ○ stopped")
 }
 
 // renderHelp renders the key binding help bar with automatic wrapping.

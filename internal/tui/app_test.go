@@ -12,6 +12,7 @@ import (
 	"github.com/fairy-pitta/portree/internal/git"
 	"github.com/fairy-pitta/portree/internal/port"
 	"github.com/fairy-pitta/portree/internal/process"
+	"github.com/fairy-pitta/portree/internal/proxy"
 	"github.com/fairy-pitta/portree/internal/state"
 )
 
@@ -331,8 +332,8 @@ func TestModelUpdate_ToggleProxy(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("pressing `p` should return a tea.Cmd that triggers the proxy lifecycle")
 	}
-	// The actual lifecycle (spawn or release) is exercised by L2 tests against
-	// the real binary; here we just confirm the key wires through to a command.
+	// What the command does is covered by proxykey_scenario_l1_test.go; here we
+	// just confirm that the key wires through to one.
 }
 
 func TestSelectedRow(t *testing.T) {
@@ -378,7 +379,7 @@ func TestSelectedRow(t *testing.T) {
 func TestModelView_ProxyStatus(t *testing.T) {
 	t.Run("proxy running", func(t *testing.T) {
 		m := testModel(t, nil)
-		m.proxyRunning = true
+		m.proxyState = proxy.Running
 		m.proxyPorts = []int{3000, 8000}
 		view := m.View()
 		if !strings.Contains(view, "● running") {
@@ -388,7 +389,7 @@ func TestModelView_ProxyStatus(t *testing.T) {
 
 	t.Run("proxy stopped", func(t *testing.T) {
 		m := testModel(t, nil)
-		m.proxyRunning = false
+		m.proxyState = proxy.NotRunning
 		view := m.View()
 		if !strings.Contains(view, "○ stopped") {
 			t.Error("should show proxy stopped")

@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"crypto/tls"
-	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/fairy-pitta/portree/internal/cert"
 	"github.com/fairy-pitta/portree/internal/logging"
+	"github.com/fairy-pitta/portree/internal/process"
 	"github.com/fairy-pitta/portree/internal/proxy"
 	"github.com/fairy-pitta/portree/internal/state"
 	"github.com/spf13/cobra"
@@ -88,6 +88,10 @@ Use --https to enable HTTPS with auto-generated certificates, or
 
 		// Update state.
 		isHTTPS := tlsConfig != nil
+		processStart, err := process.StartTime(os.Getpid())
+		if err != nil {
+			logging.Warn("the proxy record holds no start time: %v", err)
+		}
 		if err := store.WithLock(func() error {
 			st, e := store.Load()
 			if e != nil {
@@ -97,6 +101,8 @@ Use --https to enable HTTPS with auto-generated certificates, or
 				PID:    os.Getpid(),
 				Status: state.StatusRunning,
 				HTTPS:  isHTTPS,
+
+				ProcessStart: processStart,
 			}
 			return store.Save(st)
 		}); err != nil {
@@ -134,6 +140,10 @@ Use --https to enable HTTPS with auto-generated certificates, or
 			if e != nil {
 				return e
 			}
+			if st.Proxy.PID != os.Getpid() {
+				// Another proxy has recorded itself since.
+				return nil
+			}
 			st.Proxy = state.ProxyState{Status: state.StatusStopped}
 			return store.Save(st)
 		}); err != nil {
@@ -146,7 +156,7 @@ Use --https to enable HTTPS with auto-generated certificates, or
 }
 
 // signalProxy sends a signal to the proxy process. Tests replace it.
-var signalProxy = syscall.Kill
+var signalProxy proxy.SignalFunc = syscall.Kill
 
 var proxyStopCmd = &cobra.Command{
 	Use:   "stop",
@@ -155,7 +165,10 @@ var proxyStopCmd = &cobra.Command{
 
 Sends SIGTERM to the proxy process recorded in the state file, waits until
 the process has ended, and updates the state to stopped. If the process does
-not end in time, the command reports it, leaves it running, and fails.`,
+not end in time, the command reports it, leaves it running, and fails.
+
+A recorded process that is not the proxy gets no signal. When the command
+cannot tell whether it is the proxy, it says so and fails.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		stateDir := filepath.Join(commonRoot, ".portree")
 		store, err := state.NewFileStore(stateDir)
@@ -163,49 +176,15 @@ not end in time, the command reports it, leaves it running, and fails.`,
 			return fmt.Errorf("creating state store: %w", err)
 		}
 
-		var st *state.State
-		if err := store.WithLock(func() error {
-			var e error
-			st, e = store.Load()
-			return e
-		}); err != nil {
-			return fmt.Errorf("loading proxy state: %w", err)
+		stopped, err := proxy.Stop(store, signalProxy, proxy.StopTimeout(len(cfg.Services)))
+		if err != nil {
+			return err
 		}
-
-		if st.Proxy.PID > 0 && st.Proxy.Status == state.StatusRunning {
-			proxyPID := st.Proxy.PID
-			stopErr := proxy.StopAndWait(signalProxy, proxyPID, proxy.StopTimeout(len(cfg.Services)))
-			stale := errors.Is(stopErr, proxy.ErrNotProxy)
-			if stale {
-				logging.Warn("clearing the stale proxy record: process %d belongs to another user", proxyPID)
-			} else if stopErr != nil {
-				return stopErr
-			}
-
-			if err := store.WithLock(func() error {
-				st, e := store.Load()
-				if e != nil {
-					return e
-				}
-				if st.Proxy.PID != proxyPID {
-					// The proxy recorded its own stop, or a new one has started.
-					return nil
-				}
-				st.Proxy = state.ProxyState{Status: state.StatusStopped}
-				return store.Save(st)
-			}); err != nil {
-				logging.Warn("failed to update proxy state: %v", err)
-			}
-
-			if stale {
-				fmt.Println("Proxy is not running.")
-			} else {
-				fmt.Println("Proxy stopped.")
-			}
+		if stopped {
+			fmt.Println("Proxy stopped.")
 		} else {
 			fmt.Println("Proxy is not running.")
 		}
-
 		return nil
 	},
 }
