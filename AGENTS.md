@@ -107,4 +107,4 @@ This checkout is `silvarbor/portree`, Product `portree`: a CLI that runs develop
 
 ### Merge path
 
-A change reaches `main` through a pull request with a merge commit, once its checks pass and the Silva Director approves its head.
+A change reaches `main` through a pull request with a merge commit, once its checks pass and the overseeing Director approves its head.
