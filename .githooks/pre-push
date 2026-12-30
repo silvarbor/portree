@@ -1,0 +1,4 @@
+#!/usr/bin/env sh
+set -eu
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+exec python3 "${REPO_ROOT}/.githooks/public_guard.py" check --repo "${REPO_ROOT}" --pre-push
