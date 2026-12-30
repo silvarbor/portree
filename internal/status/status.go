@@ -125,9 +125,13 @@ func Build(trees []git.Worktree, cfg *config.Config, st *state.State) []Worktree
 			if st != nil {
 				if ss := state.GetServiceState(st, tree.Branch, svcName); ss != nil {
 					svc.Port = ss.Port
-					svc.PID = ss.PID
-					if ss.PID > 0 && process.IsProcessRunning(ss.PID) {
+					switch process.IdentifyService(ss) {
+					case process.ServiceRunning:
 						svc.Status = state.StatusRunning
+						svc.PID = ss.PID
+					case process.ServiceUnverified:
+						svc.Status = state.StatusUnverified
+						svc.PID = ss.PID
 					}
 				}
 			}

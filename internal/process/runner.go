@@ -1,6 +1,7 @@
 package process
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -138,7 +139,8 @@ func (r *Runner) Done() <-chan struct{} {
 	return r.done
 }
 
-// StopPID stops a process by PID (used for stale processes from state).
+// StopPID stops the process group of a PID from the state file. The caller must
+// have shown that the process is the service.
 func StopPID(pid int) error {
 	pgid, err := syscall.Getpgid(pid)
 	if err != nil {
@@ -161,11 +163,11 @@ func StopPID(pid int) error {
 	}
 	for i := 0; i < 5; i++ {
 		time.Sleep(50 * time.Millisecond)
-		if !IsProcessRunning(pid) {
+		if _, err := StartTime(pid); errors.Is(err, ErrNoProcess) {
 			return nil
 		}
 	}
-	return nil
+	return fmt.Errorf("process %d still runs after SIGKILL", pid)
 }
 
 // IsRunning checks if the process is still alive.

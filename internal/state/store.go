@@ -16,6 +16,9 @@ const (
 	StatusRunning = "running"
 	// StatusStopped indicates a stopped service or proxy.
 	StatusStopped = "stopped"
+	// StatusUnverified is reported for a service whose recorded process cannot be
+	// shown to be the service. It is never stored.
+	StatusUnverified = "unverified"
 )
 
 const lockTimeout = 10 * time.Second
@@ -26,6 +29,9 @@ type ServiceState struct {
 	PID       int    `json:"pid"`
 	Status    string `json:"status"` // StatusRunning, StatusStopped
 	StartedAt string `json:"started_at"`
+	// ProcessStart tells the service from a later process with the same PID.
+	// Records of older versions do not hold it.
+	ProcessStart string `json:"process_start,omitempty"`
 }
 
 // ProxyState represents the runtime state of the reverse proxy.

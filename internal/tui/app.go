@@ -300,12 +300,18 @@ func (m *Model) stopSelected() tea.Msg {
 
 	tree := &git.Worktree{Path: m.worktreePath(row.Branch), Branch: row.Branch}
 	results := m.manager.StopServices(tree, row.Service)
+	message := fmt.Sprintf("%s for %s is not running", row.Service, row.Branch)
 	for _, r := range results {
-		if r.Err != nil {
+		switch {
+		case r.Err != nil:
 			return ActionResultMsg{Message: fmt.Sprintf("Error: %v", r.Err), IsError: true}
+		case r.Stale:
+			message = fmt.Sprintf("%s for %s is not running; cleared its record, which named process %d", row.Service, row.Branch, r.PID)
+		case r.Stopped:
+			message = fmt.Sprintf("Stopped %s for %s", row.Service, row.Branch)
 		}
 	}
-	return ActionResultMsg{Message: fmt.Sprintf("Stopped %s for %s", row.Service, row.Branch)}
+	return ActionResultMsg{Message: message}
 }
 
 func (m *Model) restartSelected() tea.Msg {
@@ -315,7 +321,11 @@ func (m *Model) restartSelected() tea.Msg {
 	}
 
 	tree := &git.Worktree{Path: m.worktreePath(row.Branch), Branch: row.Branch}
-	m.manager.StopServices(tree, row.Service)
+	for _, r := range m.manager.StopServices(tree, row.Service) {
+		if r.Err != nil {
+			return ActionResultMsg{Message: fmt.Sprintf("Error: %v", r.Err), IsError: true}
+		}
+	}
 	results := m.manager.StartServices(tree, row.Service)
 	for _, r := range results {
 		if r.Err != nil {
@@ -331,7 +341,11 @@ func (m *Model) openSelected() tea.Msg {
 		return ActionResultMsg{Message: "No service selected"}
 	}
 
-	if row.Status != state.StatusRunning {
+	switch row.Status {
+	case state.StatusRunning:
+	case state.StatusUnverified:
+		return ActionResultMsg{Message: fmt.Sprintf("cannot tell whether %s/%s is running", row.Branch, row.Service), IsError: true}
+	default:
 		return ActionResultMsg{Message: fmt.Sprintf("%s/%s is not running, start it first", row.Branch, row.Service), IsError: true}
 	}
 
@@ -364,34 +378,54 @@ func (m *Model) openSelected() tea.Msg {
 
 func (m *Model) startAll() tea.Msg {
 	count := 0
+	var failed []process.ServiceResult
 	for _, tree := range m.trees {
 		if tree.IsBare {
 			continue
 		}
 		results := m.manager.StartServices(&tree, "")
 		for _, r := range results {
-			if r.Err == nil {
+			switch {
+			case r.Err != nil:
+				failed = append(failed, r)
+			case !r.AlreadyRunning:
 				count++
 			}
 		}
 	}
-	return ActionResultMsg{Message: fmt.Sprintf("Started %d services", count)}
+	return allResult(fmt.Sprintf("Started %d services", count), failed)
 }
 
 func (m *Model) stopAll() tea.Msg {
 	count := 0
+	var failed []process.ServiceResult
 	for _, tree := range m.trees {
 		if tree.IsBare {
 			continue
 		}
 		results := m.manager.StopServices(&tree, "")
 		for _, r := range results {
-			if r.Err == nil {
+			switch {
+			case r.Err != nil:
+				failed = append(failed, r)
+			case r.Stopped:
 				count++
 			}
 		}
 	}
-	return ActionResultMsg{Message: fmt.Sprintf("Stopped %d services", count)}
+	return allResult(fmt.Sprintf("Stopped %d services", count), failed)
+}
+
+// allResult adds the services that failed to the message, with the first reason.
+func allResult(message string, failed []process.ServiceResult) ActionResultMsg {
+	if len(failed) == 0 {
+		return ActionResultMsg{Message: message}
+	}
+	first := failed[0]
+	return ActionResultMsg{
+		Message: fmt.Sprintf("%s, %d failed. %s/%s: %v", message, len(failed), first.Branch, first.Service, first.Err),
+		IsError: true,
+	}
 }
 
 func (m *Model) viewLogs() tea.Msg {
@@ -420,12 +454,36 @@ func (m *Model) worktreePath(branch string) string {
 	return m.commonRoot
 }
 
+// logToFile sends log messages to a file while the dashboard owns the terminal,
+// where they would write over it. The returned function undoes that.
+func logToFile(stateDir string) (restore func(), err error) {
+	dir := filepath.Join(stateDir, "logs")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, fmt.Errorf("creating logs dir: %w", err)
+	}
+	file, err := os.OpenFile(filepath.Join(dir, "dashboard.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return nil, fmt.Errorf("opening dashboard log: %w", err)
+	}
+	previous := logging.SetOutput(file)
+	return func() {
+		logging.SetOutput(previous)
+		_ = file.Close()
+	}, nil
+}
+
 // Run launches the Bubble Tea program.
 func Run(cfg *config.Config, commonRoot string) error {
 	model, err := NewModel(cfg, commonRoot)
 	if err != nil {
 		return err
 	}
+
+	restore, err := logToFile(model.store.Dir())
+	if err != nil {
+		return err
+	}
+	defer restore()
 
 	p := tea.NewProgram(model, tea.WithAltScreen())
 	_, err = p.Run()

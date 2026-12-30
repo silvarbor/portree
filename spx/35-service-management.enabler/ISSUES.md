@@ -28,12 +28,6 @@ Tradeoffs and platform compatibility need analysis. Defer until `portree reset -
 
 **Fix sketch:** derive the name of a detached worktree from its path. This changes proxy addresses for detached worktrees and breaks tools that look up state entries by commit, so it needs a changelog entry.
 
-## `portree down` reports services it did not stop
-
-`StopServices` in `internal/process/manager.go` returns a result without an error for every configured service, including those with no recorded process. `cmd/down.go` counts each one, so it prints "1 service stopped" when it stopped nothing. Reproduced on `7da25e9`.
-
-**Fix sketch:** report from `StopServices` whether a process was signalled, and count only those services.
-
 ## `portree down --prune` loses track of running services
 
 `pruneOrphanedState` in `cmd/down.go` deletes state entries whose name matches no worktree, without checking whether the recorded process is alive. The service keeps running and portree no longer knows its PID. Reproduced on `7da25e9` by committing in a detached worktree with a running service. By reading, removing a worktree with a running service takes the same path.

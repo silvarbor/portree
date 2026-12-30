@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `portree down` and the dashboard no longer signal a process that received the PID of a stopped service, for example after a restart of the computer. The record of a service now holds the start time of its process. `up`, `down`, `status`, `ls`, `doctor` and the dashboard compare it. A service that an older version started counts as running when a process of its group listens on its port, and as `unverified` otherwise: portree leaves it alone and says what to do
+- `up` and `down` exit non-zero when a service could not be started or stopped
+- `down` counts only the services it stopped
+- Messages no longer write over the dashboard. They go to `.portree/logs/dashboard.log`
 - Process lifecycle race: `done` channel now initialized before `cmd.Start()`
 - Double `cmd.Wait()` crash replaced with single-goroutine done channel
 - File descriptor leak in proxy server (listeners now tracked and closed)

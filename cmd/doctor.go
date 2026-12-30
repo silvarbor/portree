@@ -178,11 +178,17 @@ func checkStaleState(root string) checkResult {
 		return checkResult{name: "state file healthy", ok: false, detail: err.Error()}
 	}
 
-	var staleDetails []string
+	var staleDetails, unverified []string
 	for branch, services := range st.Services {
 		for svcName, ss := range services {
-			if ss.Status == state.StatusRunning && ss.PID > 0 && !process.IsProcessRunning(ss.PID) {
+			if ss.Status != state.StatusRunning {
+				continue
+			}
+			switch process.IdentifyService(ss) {
+			case process.ServiceNotRunning, process.ServiceStale:
 				staleDetails = append(staleDetails, fmt.Sprintf("%s/%s (PID %d)", branch, svcName, ss.PID))
+			case process.ServiceUnverified:
+				unverified = append(unverified, fmt.Sprintf("%s/%s (PID %d)", branch, svcName, ss.PID))
 			}
 		}
 	}
@@ -192,6 +198,15 @@ func checkStaleState(root string) checkResult {
 			name:   "state file healthy",
 			ok:     false,
 			detail: fmt.Sprintf("%d stale: %v (run 'portree down --prune' to clear)", len(staleDetails), staleDetails),
+		}
+	}
+
+	if len(unverified) > 0 {
+		sort.Strings(unverified)
+		return checkResult{
+			name:   "state file healthy",
+			ok:     true,
+			detail: fmt.Sprintf("%d unverified: %v ('portree down' says what to do)", len(unverified), unverified),
 		}
 	}
 

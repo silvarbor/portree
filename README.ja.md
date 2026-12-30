@@ -436,7 +436,7 @@ portree completion powershell > portree.ps1
 ### 古いプロセス (stale process)
 
 - `portree doctor` を実行して state ファイル内の古い PID を検出してください。出力には `portree down --prune` という解決コマンドが提示されます。
-- `portree down --prune` は stale エントリ(状態は `running` だが PID が既に終了)と孤立した worktree エントリを除去します。動作中のプロセスにはシグナルを送らないため、他の worktree への影響はありません。`--all` と組み合わせれば、同じ呼び出しで全 worktree のサービスも停止できます。
+- `portree down --prune` は stale エントリ(状態は `running` だが、プロセスが終了済み、または別のプロセスが同じ PID を使用)と孤立した worktree エントリを除去します。動作中のプロセスにはシグナルを送らないため、他の worktree への影響はありません。`--all` と組み合わせれば、同じ呼び出しで全 worktree のサービスも停止できます。
 - `portree reset` はより強力な手段で、現在の worktree の割り当てポートを保持しているプロセスを状態に関わらず強制終了します。
 
 ### プロキシが正しくルーティングしない

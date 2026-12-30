@@ -436,7 +436,7 @@ portree completion powershell > portree.ps1
 ### Stale processes
 
 - Run `portree doctor` to detect stale PIDs in the state file. The output names `portree down --prune` as the command that clears them.
-- `portree down --prune` reaps stale entries (status `running` but PID dead) and removes orphaned worktree entries — without signalling any live process. Compose with `--all` to also stop every worktree's services in the same call.
+- `portree down --prune` reaps stale entries (status `running`, but the process has ended or another process has its PID) and removes orphaned worktree entries — without signalling any live process. Compose with `--all` to also stop every worktree's services in the same call.
 - `portree reset` is the heavy hammer: kills any process bound to the current worktree's allocated ports, regardless of state.
 
 ### Proxy not routing correctly

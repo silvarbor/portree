@@ -68,17 +68,21 @@ var downCmd = &cobra.Command{
 			trees = []git.Worktree{*tree}
 		}
 
-		totalStopped := 0
+		totalStopped, totalFailed := 0, 0
 		for _, tree := range trees {
 			if tree.IsBare {
 				continue
 			}
 			results := mgr.StopServices(&tree, downService)
 			for _, r := range results {
-				if r.Err != nil {
+				switch {
+				case r.Err != nil:
 					logging.Error("stopping %s/%s: %v", r.Branch, r.Service, r.Err)
-				} else {
-					logging.Info("Stopping %s for %s ...", r.Service, r.Branch)
+					totalFailed++
+				case r.Stale:
+					logging.Warn("cleared the stale record of %s for %s: process %d is not the service", r.Service, r.Branch, r.PID)
+				case r.Stopped:
+					logging.Info("Stopped %s for %s", r.Service, r.Branch)
 					totalStopped++
 				}
 			}
@@ -94,6 +98,8 @@ var downCmd = &cobra.Command{
 			} else {
 				logging.Info("✓ %d %s stopped for %s", totalStopped, noun, trees[0].Branch)
 			}
+		} else if totalFailed == 0 {
+			logging.Info("No services were running.")
 		}
 
 		if downPrune {
@@ -108,12 +114,16 @@ var downCmd = &cobra.Command{
 			}
 		}
 
+		if totalFailed > 0 {
+			return fmt.Errorf("could not stop %d of the services", totalFailed)
+		}
 		return nil
 	},
 }
 
 // pruneOrphanedState removes state entries for branches whose worktrees no
-// longer exist and reaps stale entries whose recorded PID is no longer alive.
+// longer exist and reaps stale entries whose recorded process has ended or is not
+// the service. Entries that cannot be verified are kept and named.
 // Both kinds are non-destructive — no live processes are signaled.
 func pruneOrphanedState(store *state.FileStore, cwd string) error {
 	trees, err := git.ListWorktrees(cwd)
@@ -128,7 +138,7 @@ func pruneOrphanedState(store *state.FileStore, cwd string) error {
 		}
 	}
 
-	var pruned, reaped []string
+	var pruned, reaped, unverified []string
 	if err := store.WithLock(func() error {
 		st, e := store.Load()
 		if e != nil {
@@ -148,12 +158,18 @@ func pruneOrphanedState(store *state.FileStore, cwd string) error {
 			}
 		}
 
-		// Reap stale entries: status=running but PID is no longer alive.
+		// Reap stale entries: status=running but the service does not run.
 		for branch, services := range st.Services {
 			for svcName, ss := range services {
-				if ss.Status == state.StatusRunning && ss.PID > 0 && !process.IsProcessRunning(ss.PID) {
+				if ss.Status != state.StatusRunning {
+					continue
+				}
+				switch process.IdentifyService(ss) {
+				case process.ServiceNotRunning, process.ServiceStale:
 					reaped = append(reaped, fmt.Sprintf("%s/%s", branch, svcName))
 					state.SetServiceState(st, branch, svcName, state.StoppedServiceState(ss.Port))
+				case process.ServiceUnverified:
+					unverified = append(unverified, fmt.Sprintf("%s/%s (PID %d)", branch, svcName, ss.PID))
 				}
 			}
 		}
@@ -171,7 +187,12 @@ func pruneOrphanedState(store *state.FileStore, cwd string) error {
 		sort.Strings(reaped)
 		logging.Info("Reaped %d stale entry/entries: %s", len(reaped), strings.Join(reaped, ", "))
 	}
-	if len(pruned) == 0 && len(reaped) == 0 {
+	if len(unverified) > 0 {
+		sort.Strings(unverified)
+		logging.Warn("kept %d entry/entries, because their processes cannot be shown to be the services: %s",
+			len(unverified), strings.Join(unverified, ", "))
+	}
+	if len(pruned) == 0 && len(reaped) == 0 && len(unverified) == 0 {
 		logging.Info("No orphaned or stale state entries found.")
 	}
 

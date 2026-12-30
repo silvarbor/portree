@@ -194,7 +194,7 @@ func TestManagerStartStopServices(t *testing.T) {
 	}
 }
 
-func TestManagerCleanStale(t *testing.T) {
+func TestManagerReplacesRecordOfEndedProcess(t *testing.T) {
 	dir := t.TempDir()
 	store, err := state.NewFileStore(dir)
 	if err != nil {
@@ -225,20 +225,20 @@ func TestManagerCleanStale(t *testing.T) {
 
 	mgr := NewManager(cfg, store, port.NewRegistry(store, cfg))
 
-	// cleanStale should detect the dead PID and update state.
-	mgr.cleanStale("main", "web")
-
-	_ = store.WithLock(func() error {
-		var e error
-		st, e = store.Load()
-		return e
-	})
-	ss := state.GetServiceState(st, "main", "web")
-	if ss == nil {
-		t.Fatal("expected service state after cleanStale")
+	// A start replaces the record of the ended process.
+	tree := &git.Worktree{Path: t.TempDir(), Branch: "main"}
+	t.Cleanup(func() { mgr.StopServices(tree, "web") })
+	for _, r := range mgr.StartServices(tree, "web") {
+		if r.Err != nil || r.AlreadyRunning {
+			t.Fatalf("result = %+v, want the service started", r)
+		}
 	}
-	if ss.Status != state.StatusStopped {
-		t.Errorf("state status after cleanStale = %q, want %q", ss.Status, state.StatusStopped)
+	if st, err = store.Load(); err != nil {
+		t.Fatal(err)
+	}
+	ss := state.GetServiceState(st, "main", "web")
+	if ss == nil || ss.Status != state.StatusRunning || ss.PID == 99999999 {
+		t.Errorf("record = %+v, want the new process", ss)
 	}
 }
 

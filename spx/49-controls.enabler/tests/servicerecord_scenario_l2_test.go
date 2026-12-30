@@ -1,0 +1,458 @@
+package controls_test
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/fairy-pitta/portree/internal/process"
+	"github.com/fairy-pitta/portree/internal/state"
+)
+
+// The helper processes of these tests are this test binary, started again with
+// testProcessEnv. Each leads a process group of its own, as a service does, so a
+// signal to it or to its group can reach no other process.
+const testProcessEnv = "PORTREE_TEST_PROCESS"
+
+func init() {
+	role, ok := os.LookupEnv(testProcessEnv)
+	if !ok {
+		return
+	}
+	kind, addr, _ := strings.Cut(role, "=")
+	switch kind {
+	case "idle":
+	case "listen":
+		if _, err := net.Listen("tcp", addr); err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
+	case "parent":
+		// The child listens and says that it is ready. It stays in this group.
+		child := exec.Command(os.Args[0])
+		child.Env = append(os.Environ(), testProcessEnv+"=listen="+addr)
+		child.Stdout = os.Stdout
+		if err := child.Start(); err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
+		time.Sleep(time.Minute)
+	}
+	fmt.Println("ready")
+	time.Sleep(time.Minute)
+	os.Exit(0)
+}
+
+// startProcess starts a helper process. The returned function reports whether it
+// still runs.
+func startProcess(t *testing.T, role string) (pid int, running func() bool) {
+	t.Helper()
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), testProcessEnv+"="+role)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	ended := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(ended)
+	}()
+	t.Cleanup(func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		<-ended
+	})
+	if err != nil || line != "ready\n" {
+		t.Fatalf("helper process %q did not start: %q, %v", role, line, err)
+	}
+	return cmd.Process.Pid, func() bool {
+		select {
+		case <-ended:
+			return false
+		case <-time.After(200 * time.Millisecond):
+			return true
+		}
+	}
+}
+
+// A user reaches these records as follows.
+//   - verified: `portree up` of this version started the service.
+//   - by port: an older version started it, or saved the state file afterwards.
+//     Such records hold no start time.
+//   - unverified: the same, and the service does not listen on its port, or it
+//     ended and another process received its PID.
+//   - stale: the service ended without `portree down`, for example in a restart of
+//     the computer, and another process received its PID.
+var serviceRecords = map[string]struct {
+	role, start string
+}{
+	"verified":   {"idle", "true"},
+	"by port":    {"parent=127.0.0.1:19950", ""},
+	"unverified": {"idle", ""},
+	"stale":      {"listen=127.0.0.1:19950", "not the start time of any process"},
+}
+
+const servicePort = 19950
+
+// setupServiceRecord creates a repository whose state file holds one record of the
+// named kind for the service `web` of the branch.
+func setupServiceRecord(t *testing.T, kind, branch string) (dir string, pid int, running func() bool) {
+	t.Helper()
+	dir = setupTestRepo(t)
+	if branch == "" {
+		branch = currentBranch(t, dir)
+	}
+	pid, running = startProcess(t, serviceRecords[kind].role)
+	record := state.RunningServiceState(servicePort, pid)
+	record.ProcessStart = serviceRecords[kind].start
+	if record.ProcessStart == "true" {
+		start, err := process.StartTime(pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record.ProcessStart = start
+	}
+	store, err := state.NewFileStore(filepath.Join(dir, ".portree"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(&state.State{
+		Services:        map[string]map[string]*state.ServiceState{branch: {"web": record}},
+		PortAssignments: map[string]int{state.PortKey(branch, "web"): servicePort},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return dir, pid, running
+}
+
+func currentBranch(t *testing.T, dir string) string {
+	t.Helper()
+	cmd := exec.Command("git", "branch", "--show-current")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// recordedPID returns the PID of the service that the state file shows as running,
+// or 0.
+func recordedPID(t *testing.T, dir, branch string) int {
+	t.Helper()
+	if branch == "" {
+		branch = currentBranch(t, dir)
+	}
+	store, err := state.NewFileStore(filepath.Join(dir, ".portree"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ss := state.GetServiceState(st, branch, "web"); ss != nil && ss.Status == state.StatusRunning {
+		return ss.PID
+	}
+	return 0
+}
+
+func wantOutput(t *testing.T, output string, parts ...string) {
+	t.Helper()
+	for _, part := range parts {
+		if !strings.Contains(output, part) {
+			t.Errorf("output %q does not contain %q", output, part)
+		}
+	}
+}
+
+func TestDownComparesServiceRecord(t *testing.T) {
+	for _, tc := range []struct {
+		kind       string
+		ends, kept bool
+		code       int
+		says       string
+	}{
+		{"verified", true, false, 0, "1 service stopped"},
+		{"by port", true, false, 0, "1 service stopped"},
+		{"unverified", false, true, 1, "cannot tell whether process"},
+		{"stale", false, false, 0, "stale record"},
+	} {
+		for _, args := range [][]string{{"down"}, {"down", "--all"}, {"down", "--quiet"}} {
+			t.Run(tc.kind+"/"+strings.Join(args, " "), func(t *testing.T) {
+				dir, pid, running := setupServiceRecord(t, tc.kind, "")
+				_, stderr, code := runPortree(t, dir, args...)
+				if code != tc.code {
+					t.Errorf("exit %d, want %d; stderr: %s", code, tc.code, stderr)
+				}
+				if got := running(); got == tc.ends {
+					t.Errorf("process runs: %v, want %v", got, !tc.ends)
+				}
+				if kept := recordedPID(t, dir, "") == pid; kept != tc.kept {
+					t.Errorf("record kept: %v, want %v", kept, tc.kept)
+				}
+				if args[len(args)-1] != "--quiet" || tc.code != 0 {
+					wantOutput(t, stderr, tc.says)
+				}
+				if !tc.ends && strings.Contains(stderr, "service stopped") {
+					t.Errorf("stderr %q counts a service that was not stopped", stderr)
+				}
+			})
+		}
+	}
+}
+
+// Both ways out that the message names must work.
+func TestDownNamesWaysOutForUnverifiedService(t *testing.T) {
+	t.Run("it is the service", func(t *testing.T) {
+		dir, pid, running := setupServiceRecord(t, "unverified", "")
+		_, stderr, _ := runPortree(t, dir, "down")
+		wantOutput(t, stderr, fmt.Sprintf("`kill -- -%d`", pid))
+		if err := syscall.Kill(-pid, syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		if running() {
+			t.Fatal("the process still runs")
+		}
+		if _, stderr, code := runPortree(t, dir, "down"); code != 0 {
+			t.Errorf("down afterwards: exit %d, stderr: %s", code, stderr)
+		}
+	})
+	t.Run("it is not the service", func(t *testing.T) {
+		dir, _, running := setupServiceRecord(t, "unverified", "")
+		_, stderr, _ := runPortree(t, dir, "down")
+		wantOutput(t, stderr, "`portree reset`")
+		if _, stderr, code := runPortree(t, dir, "reset"); code != 0 {
+			t.Fatalf("reset: exit %d, stderr: %s", code, stderr)
+		}
+		if !running() {
+			t.Error("reset ended the unrelated process")
+		}
+		if pid := recordedPID(t, dir, ""); pid != 0 {
+			t.Errorf("the record still names process %d", pid)
+		}
+	})
+}
+
+func TestTwoDownAtTheSameTime(t *testing.T) {
+	dir, _, running := setupServiceRecord(t, "verified", "")
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			if _, stderr, code := runPortree(t, dir, "down"); code != 0 {
+				t.Errorf("exit %d, stderr: %s", code, stderr)
+			}
+		})
+	}
+	wg.Wait()
+	if running() {
+		t.Error("the service still runs")
+	}
+}
+
+func TestDownWithoutRunningService(t *testing.T) {
+	dir := setupTestRepo(t)
+	_, stderr, code := runPortree(t, dir, "down")
+	if code != 0 {
+		t.Errorf("exit %d, want 0", code)
+	}
+	wantOutput(t, stderr, "No services were running.")
+}
+
+func TestUpComparesServiceRecord(t *testing.T) {
+	for _, tc := range []struct {
+		kind string
+		code int
+		says string
+	}{
+		{"verified", 0, "already running"},
+		{"by port", 0, "already running"},
+		{"unverified", 1, "cannot tell whether process"},
+		// The process with the PID of the service holds its port.
+		{"stale", 1, "port 19950 is already in use"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			dir, pid, running := setupServiceRecord(t, tc.kind, "")
+			_, stderr, code := runPortree(t, dir, "up")
+			if code != tc.code {
+				t.Errorf("exit %d, want %d", code, tc.code)
+			}
+			wantOutput(t, stderr, tc.says)
+			if !running() {
+				t.Error("up ended the recorded process")
+			}
+			if kept := recordedPID(t, dir, "") == pid; kept != (tc.kind != "stale") {
+				t.Errorf("record kept: %v", kept)
+			}
+		})
+	}
+}
+
+// Each round gives the two commands a new chance to start the service twice.
+func TestTwoUpAtTheSameTime(t *testing.T) {
+	for range 5 {
+		dir := setupTestRepo(t)
+		started := filepath.Join(dir, "started")
+		config := fmt.Sprintf("[services.web]\ncommand = \"echo $$ >> '%s'; exec sleep 100\"\n"+
+			"port_range = { min = 19900, max = 19999 }\nproxy_port = 19000\n", started)
+		if err := os.WriteFile(filepath.Join(dir, ".portree.toml"), []byte(config), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { runPortree(t, dir, "down") })
+
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Go(func() {
+				if _, stderr, code := runPortree(t, dir, "up"); code != 0 {
+					t.Errorf("exit %d, stderr: %s", code, stderr)
+				}
+			})
+		}
+		wg.Wait()
+		time.Sleep(100 * time.Millisecond)
+		pids, err := os.ReadFile(started)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count := len(strings.Fields(string(pids))); count != 1 {
+			t.Fatalf("the service started %d times, want once", count)
+		}
+	}
+}
+
+func TestUpReplacesStaleServiceRecord(t *testing.T) {
+	dir, pid, running := setupServiceRecord(t, "verified", "")
+	store, err := state.NewFileStore(filepath.Join(dir, ".portree"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	branch := currentBranch(t, dir)
+	st.Services[branch]["web"].ProcessStart = "earlier"
+	if err := store.Save(st); err != nil {
+		t.Fatal(err)
+	}
+
+	_, stderr, code := runPortree(t, dir, "up")
+	t.Cleanup(func() { runPortree(t, dir, "down") })
+	if code != 0 {
+		t.Fatalf("exit %d, stderr: %s", code, stderr)
+	}
+	if !running() {
+		t.Error("up ended an unrelated process")
+	}
+	if now := recordedPID(t, dir, ""); now == 0 || now == pid {
+		t.Errorf("the record names process %d, want a new one", now)
+	}
+}
+
+func TestStatusAndLsCompareServiceRecord(t *testing.T) {
+	for kind, want := range map[string]string{
+		"verified": "running", "by port": "running", "unverified": "unverified", "stale": "stopped",
+	} {
+		t.Run(kind, func(t *testing.T) {
+			dir, pid, _ := setupServiceRecord(t, kind, "")
+			wantPID := pid
+			if want == "stopped" {
+				wantPID = 0
+			}
+
+			stdout, _, _ := runPortree(t, dir, "status", "--json")
+			var reports []struct {
+				Services []struct {
+					Status string `json:"status"`
+					PID    int    `json:"pid"`
+				} `json:"services"`
+			}
+			if err := json.Unmarshal([]byte(stdout), &reports); err != nil || len(reports) != 1 || len(reports[0].Services) != 1 {
+				t.Fatalf("status --json returned %q (%v)", stdout, err)
+			}
+			if got := reports[0].Services[0]; got.Status != want || got.PID != wantPID {
+				t.Errorf("status --json: %+v, want %s, %d", got, want, wantPID)
+			}
+			human, _, _ := runPortree(t, dir, "status")
+			wantOutput(t, human, want)
+
+			stdout, _, _ = runPortree(t, dir, "ls", "--json")
+			var entries []struct {
+				Status string `json:"status"`
+				PID    int    `json:"pid"`
+			}
+			if err := json.Unmarshal([]byte(stdout), &entries); err != nil || len(entries) != 1 {
+				t.Fatalf("ls --json returned %q (%v)", stdout, err)
+			}
+			if got := entries[0]; got.Status != want || got.PID != wantPID {
+				t.Errorf("ls --json: %+v, want %s, %d", got, want, wantPID)
+			}
+		})
+	}
+}
+
+func TestPruneAndDoctorCompareServiceRecord(t *testing.T) {
+	for _, tc := range []struct {
+		kind           string
+		kept           bool
+		doctor, pruned string
+	}{
+		{"verified", true, "state file healthy", "No orphaned or stale"},
+		{"by port", true, "state file healthy", "No orphaned or stale"},
+		{"unverified", true, "1 unverified", "kept 1 entry"},
+		{"stale", false, "1 stale", "Reaped 1 stale"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			dir, pid, running := setupServiceRecord(t, tc.kind, "")
+			stdout, stderr, _ := runPortree(t, dir, "doctor")
+			wantOutput(t, stdout+stderr, tc.doctor)
+
+			_, stderr, code := runPortree(t, dir, "down", "--prune")
+			if code != 0 {
+				t.Errorf("down --prune: exit %d", code)
+			}
+			wantOutput(t, stderr, tc.pruned)
+			if !running() {
+				t.Error("down --prune ended the process")
+			}
+			if kept := recordedPID(t, dir, "") == pid; kept != tc.kept {
+				t.Errorf("record kept: %v, want %v", kept, tc.kept)
+			}
+		})
+	}
+}
+
+// A service of another worktree decides whether the proxy is still used.
+func TestReleaseProxyComparesServiceRecord(t *testing.T) {
+	for kind, inUse := range map[string]bool{
+		"verified": true, "by port": true, "unverified": true, "stale": false,
+	} {
+		t.Run(kind, func(t *testing.T) {
+			dir, _, running := setupServiceRecord(t, kind, "feature")
+			_, stderr, code := runPortree(t, dir, "down", "--release-proxy")
+			if code != 0 {
+				t.Errorf("exit %d, stderr: %s", code, stderr)
+			}
+			if got := strings.Contains(stderr, "still in use by: feature/web"); got != inUse {
+				t.Errorf("proxy in use: %v, want %v; stderr: %s", got, inUse, stderr)
+			}
+			if !running() {
+				t.Error("the process of another worktree was ended")
+			}
+		})
+	}
+}

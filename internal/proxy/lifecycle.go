@@ -134,7 +134,8 @@ func ReleaseIfUnused(commonRoot string) error {
 		}
 		for branch, services := range st.Services {
 			for svcName, ss := range services {
-				if ss.Status == state.StatusRunning && ss.PID > 0 && process.IsProcessRunning(ss.PID) {
+				// A service that cannot be verified may still use the proxy.
+				if identity := process.IdentifyService(ss); identity == process.ServiceRunning || identity == process.ServiceUnverified {
 					active = append(active, fmt.Sprintf("%s/%s", branch, svcName))
 				}
 			}
