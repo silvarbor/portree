@@ -85,13 +85,19 @@ func TestDashboardShowsServiceReachableOnlyWhenItAnswers(t *testing.T) {
 	}
 }
 
+// The recorded proxy has ended, and another program answers on its port as a proxy does
+// for a service.
 func TestDashboardShowsNoProxyURLForStaleProxyRecord(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(proxy.ForwardedHeader, "1")
+	}))
+	defer other.Close()
 	ended := exec.Command("true")
 	if err := ended.Run(); err != nil {
 		t.Fatal(err)
 	}
 	m := testModel(t, nil)
-	m.cfg = &config.Config{Services: map[string]config.ServiceConfig{"web": {ProxyPort: 19000}}}
+	m.cfg = &config.Config{Services: map[string]config.ServiceConfig{"web": {ProxyPort: portOf(t, other.Listener)}}}
 	m.trees = []git.Worktree{{Path: t.TempDir(), Branch: "main"}}
 	if err := m.store.Save(&state.State{
 		Services:        map[string]map[string]*state.ServiceState{},
@@ -105,7 +111,7 @@ func TestDashboardShowsNoProxyURLForStaleProxyRecord(t *testing.T) {
 	if m.proxyRunning {
 		t.Error("the dashboard shows a proxy that has ended as running")
 	}
-	if len(m.rows) != 1 || m.rows[0].URL != "" {
-		t.Errorf("rows = %+v, want one without a proxy URL", m.rows)
+	if len(m.rows) != 1 || m.rows[0].URL != "" || m.rows[0].Reachable {
+		t.Errorf("rows = %+v, want one without a proxy URL and not reachable", m.rows)
 	}
 }
