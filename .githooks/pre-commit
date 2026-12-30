@@ -1,6 +1,10 @@
 #!/bin/sh
 set -e
 
+# Git exports GIT_DIR and GIT_INDEX_FILE to hooks. The tests run git in
+# temporary repositories, so with these set they would write to this one.
+unset $(git rev-parse --local-env-vars)
+
 echo "Running pre-commit checks..."
 
 # Run go vet
