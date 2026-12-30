@@ -28,7 +28,7 @@ This checkout is `silvarbor/portree`, Product `portree`: a CLI that runs develop
 
 - Gate: `make vet lint test build`
 - One test: `go test ./cmd/... -run TestUpDownCommand -race -count=1 -v`
-- `make setup-hooks` activates the pre-commit checks and the pre-push privacy guard.
+- `make setup-hooks` activates the pre-commit checks.
 
 ### Merge path
 
