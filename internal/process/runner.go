@@ -108,6 +108,10 @@ func (r *Runner) Stop() error {
 		return nil
 	}
 
+	if !r.IsRunning() {
+		return nil
+	}
+
 	pid := r.cmd.Process.Pid
 	pgid, err := syscall.Getpgid(pid)
 	if err != nil {
@@ -170,12 +174,18 @@ func StopPID(pid int) error {
 	return fmt.Errorf("process %d still runs after SIGKILL", pid)
 }
 
-// IsRunning checks if the process is still alive.
+// IsRunning reports whether the process that Start launched still runs. It does not
+// ask for the PID, because another process can receive the PID of one that ended.
 func (r *Runner) IsRunning() bool {
 	if r.cmd == nil || r.cmd.Process == nil {
 		return false
 	}
-	return IsProcessRunning(r.cmd.Process.Pid)
+	select {
+	case <-r.done:
+		return false
+	default:
+		return true
+	}
 }
 
 // PID returns the process ID, or 0 if not started.

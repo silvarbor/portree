@@ -221,7 +221,7 @@ func (m *Manager) StopServices(tree *git.Worktree, serviceFilter string) []Servi
 		key := tree.Branch + ":" + svcName
 		result := ServiceResult{Branch: tree.Branch, Service: svcName}
 
-		// A service that this process started needs no comparison.
+		// The runner knows whether the service that this process started still runs.
 		if runner, ok := m.getRunner(key); ok {
 			result.Stopped = runner.IsRunning()
 			if err := runner.Stop(); err != nil {

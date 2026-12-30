@@ -5,7 +5,9 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/fairy-pitta/portree/internal/config"
 	"github.com/fairy-pitta/portree/internal/git"
@@ -79,5 +81,104 @@ func TestStartServicesWhenSystemReturnsNoStartTime(t *testing.T) {
 	record := state.GetServiceState(st, "main", "web")
 	if record == nil || record.Status != state.StatusRunning || record.ProcessStart != "" {
 		t.Errorf("record = %+v, want a running service without a start time", record)
+	}
+}
+
+// endedRunner returns the runner of a service that has ended, and the PID of
+// another process, which the runner takes for its own. The process leads a group of
+// its own, so a signal to that group reaches no other process.
+func endedRunner(t *testing.T, r *Runner) (pid int, running func() bool) {
+	t.Helper()
+	select {
+	case <-r.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the service did not end")
+	}
+	other := exec.Command("sleep", "60")
+	other.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	go func() {
+		_ = other.Wait()
+		close(ended)
+	}()
+	t.Cleanup(func() {
+		_ = syscall.Kill(-other.Process.Pid, syscall.SIGKILL)
+		<-ended
+	})
+	r.cmd.Process = &os.Process{Pid: other.Process.Pid}
+	return other.Process.Pid, func() bool {
+		select {
+		case <-ended:
+			return false
+		case <-time.After(200 * time.Millisecond):
+			return true
+		}
+	}
+}
+
+func TestRunnerLeavesProcessWithReusedPIDAlone(t *testing.T) {
+	r := newTestRunner(t, "true")
+	if _, err := r.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid, running := endedRunner(t, r)
+
+	if r.IsRunning() {
+		t.Error("IsRunning() = true for a service that has ended")
+	}
+	if err := r.Stop(); err != nil {
+		t.Error(err)
+	}
+	if !running() {
+		t.Error("Stop ended another process")
+	}
+	again, err := r.Start()
+	if err != nil {
+		t.Fatalf("Start() after the service has ended: %v", err)
+	}
+	if again == pid {
+		t.Errorf("Start() returned PID %d of the other process", pid)
+	}
+	<-r.Done()
+}
+
+func TestStopServicesLeavesProcessWithReusedPIDAlone(t *testing.T) {
+	mgr, store := newTestManager(t)
+	tree := &git.Worktree{Path: t.TempDir(), Branch: "main"}
+	r := newTestRunner(t, "true")
+	if _, err := r.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid, running := endedRunner(t, r)
+	mgr.setRunner("main:web", r)
+	record := state.RunningServiceState(19100, pid)
+	record.ProcessStart = "start time of the service that has ended"
+	st, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.SetServiceState(st, "main", "web", record)
+	if err := store.Save(st); err != nil {
+		t.Fatal(err)
+	}
+
+	results := mgr.StopServices(tree, "web")
+	if len(results) != 1 {
+		t.Fatalf("got %d results, want 1", len(results))
+	}
+	if got := results[0]; got.Err != nil || got.Stopped || !got.Stale || got.PID != pid {
+		t.Errorf("result = %+v, want a stale record of process %d", got, pid)
+	}
+	if !running() {
+		t.Error("StopServices ended another process")
+	}
+	if st, err = store.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.GetServiceState(st, "main", "web"); got.Status != state.StatusStopped {
+		t.Errorf("record = %+v, want it cleared", got)
 	}
 }
