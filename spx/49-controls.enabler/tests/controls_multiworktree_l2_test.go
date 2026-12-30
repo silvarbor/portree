@@ -654,8 +654,9 @@ func TestLsShowsProxyURLAndReachability(t *testing.T) {
 	t.Cleanup(func() { runPortree(t, mainDir, "down") })
 
 	// Stand up an HTTP server on the configured proxy_port (19000) responding
-	// 200 to HEAD, as the proxy does for a service that answers. We then mark the proxy as running in state.json so ls's
-	// URL-rendering path is triggered, and the probe sees a real listener.
+	// 200 to HEAD, as the proxy does for a service that answers. We then mark
+	// the proxy as running in state.json so ls's URL-rendering path is
+	// triggered, and the probe sees a real listener.
 	listener, err := net.Listen("tcp", "127.0.0.1:19000")
 	if err != nil {
 		t.Skipf("could not bind 127.0.0.1:19000 (left over from another test?): %v", err)

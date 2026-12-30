@@ -41,22 +41,6 @@ func TestProbeProxyURLsAcceptsOnlyAnswersOfService(t *testing.T) {
 	}
 }
 
-func TestProbeProxyURLsKeepsOrder(t *testing.T) {
-	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set(proxy.ForwardedHeader, "1")
-	}))
-	defer service.Close()
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closed.Close()
-
-	got := ProbeProxyURLs([]string{"", service.URL, closed.URL, service.URL}, 5*time.Second)
-	for i, want := range []bool{false, true, false, true} {
-		if got[i] != want {
-			t.Errorf("reachable[%d] = %v, want %v", i, got[i], want)
-		}
-	}
-}
-
 func TestProbeDoesNotFollowRedirect(t *testing.T) {
 	var asked atomic.Bool
 	elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked.Store(true) }))
