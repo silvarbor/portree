@@ -144,14 +144,13 @@ func buildLsEntries(trees []git.Worktree, serviceNames []string, st *state.State
 			ss := state.GetServiceState(st, tree.Branch, svcName)
 			if ss != nil {
 				e.Port = ss.Port
-				switch {
-				case ss.PID > 0 && process.IsProcessRunning(ss.PID):
+				switch process.IdentifyService(ss) {
+				case process.ServiceRunning:
 					e.Status = state.StatusRunning
 					e.PID = ss.PID
-				case ss.Status == state.StatusRunning && ss.PID > 0:
-					e.Status = state.StatusStopped // stale
-				default:
-					e.Status = ss.Status
+				case process.ServiceUnverified:
+					e.Status = state.StatusUnverified
+					e.PID = ss.PID
 				}
 			}
 

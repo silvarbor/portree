@@ -1,8 +1,8 @@
 package process
 
 import (
+	"errors"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,7 +13,14 @@ import (
 	"github.com/fairy-pitta/portree/internal/logging"
 )
 
-const stopTimeout = 10 * time.Second
+const (
+	// stopTimeout is how long a service that this process started may take to end
+	// after SIGTERM, and stopPIDTimeout the same for one from the state file.
+	stopTimeout    = 10 * time.Second
+	stopPIDTimeout = 3 * time.Second
+	// killTimeout is how long the system may take to end a process after SIGKILL.
+	killTimeout = time.Second
+)
 
 // RunnerConfig contains all parameters needed to start a process.
 type RunnerConfig struct {
@@ -97,38 +104,23 @@ func (r *Runner) Start() (int, error) {
 	return r.cmd.Process.Pid, nil
 }
 
-// Stop sends SIGTERM then SIGKILL to the process group.
+// Stop ends the process group of the service: SIGTERM first, and SIGKILL when a
+// process of the group still runs after the timeout.
 func (r *Runner) Stop() error {
 	if r.logFile != nil {
 		defer func() { _ = r.logFile.Close() }()
 	}
-
-	if r.cmd == nil || r.cmd.Process == nil {
+	if !r.IsRunning() {
 		return nil
 	}
-
-	pid := r.cmd.Process.Pid
-	pgid, err := syscall.Getpgid(pid)
-	if err != nil {
-		// Process may already be dead.
-		return nil
+	if err := stopGroup(r.PID(), stopTimeout); err != nil {
+		return err
 	}
-
-	// Send SIGTERM to the process group.
-	if err := syscall.Kill(-pgid, syscall.SIGTERM); err != nil {
-		logging.Warn("failed to send SIGTERM to process group %d: %v", pgid, err)
-	}
-
-	// Reuse the done channel from Start instead of calling Wait again.
 	select {
 	case <-r.done:
 		return nil
-	case <-time.After(stopTimeout):
-		// Force kill the process group.
-		if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil {
-			logging.Warn("failed to send SIGKILL to process group %d: %v", pgid, err)
-		}
-		return nil
+	case <-time.After(killTimeout):
+		return fmt.Errorf("process %d still runs after its group was stopped", r.PID())
 	}
 }
 
@@ -138,42 +130,65 @@ func (r *Runner) Done() <-chan struct{} {
 	return r.done
 }
 
-// StopPID stops a process by PID (used for stale processes from state).
+// StopPID ends the process group of a service from the state file, as Stop does. The
+// caller must have shown that the process is the service.
 func StopPID(pid int) error {
-	pgid, err := syscall.Getpgid(pid)
-	if err != nil {
-		return nil // already dead
+	if err := stopGroup(pid, stopPIDTimeout); err != nil {
+		return err
 	}
-
-	if err := syscall.Kill(-pgid, syscall.SIGTERM); err != nil {
-		logging.Warn("failed to send SIGTERM to process group %d: %v", pgid, err)
-	}
-
-	// Poll briefly for process exit, then force kill.
-	for i := 0; i < 30; i++ {
-		time.Sleep(100 * time.Millisecond)
-		if !IsProcessRunning(pid) {
-			return nil
-		}
-	}
-	if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil {
-		logging.Warn("failed to send SIGKILL to process group %d: %v", pgid, err)
-	}
-	for i := 0; i < 5; i++ {
-		time.Sleep(50 * time.Millisecond)
-		if !IsProcessRunning(pid) {
-			return nil
-		}
+	if _, err := StartTime(pid); !errors.Is(err, ErrNoProcess) {
+		return fmt.Errorf("process %d still runs after its group was stopped", pid)
 	}
 	return nil
 }
 
-// IsRunning checks if the process is still alive.
+// sendSignal is syscall.Kill. Tests replace it to see which signals are sent.
+var sendSignal = syscall.Kill
+
+// stopGroup ends every process of the group that a service leads. portree starts
+// each service as the leader of its own group, so the ID of the group is the PID of
+// the service. A child can outlive the leader, so the whole group is waited for. A
+// group in which nothing runs gets no signal.
+func stopGroup(pgid int, timeout time.Duration) error {
+	if pgid <= 1 {
+		// A signal to -1 reaches every process, and one to 0 the group of portree.
+		return fmt.Errorf("refusing to signal process group %d", pgid)
+	}
+	for _, step := range []struct {
+		signal syscall.Signal
+		wait   time.Duration
+	}{{syscall.SIGTERM, timeout}, {syscall.SIGKILL, killTimeout}} {
+		if !groupRuns(pgid) {
+			return nil
+		}
+		if err := sendSignal(-pgid, step.signal); err != nil {
+			logging.Warn("failed to send %v to process group %d: %v", step.signal, pgid, err)
+		}
+		for deadline := time.Now().Add(step.wait); time.Now().Before(deadline); {
+			if !groupRuns(pgid) {
+				return nil
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	if !groupRuns(pgid) {
+		return nil
+	}
+	return fmt.Errorf("a process of group %d still runs after SIGKILL", pgid)
+}
+
+// IsRunning reports whether the process that Start launched still runs. It does not
+// ask for the PID, because another process can receive the PID of one that ended.
 func (r *Runner) IsRunning() bool {
 	if r.cmd == nil || r.cmd.Process == nil {
 		return false
 	}
-	return IsProcessRunning(r.cmd.Process.Pid)
+	select {
+	case <-r.done:
+		return false
+	default:
+		return true
+	}
 }
 
 // PID returns the process ID, or 0 if not started.
@@ -195,17 +210,6 @@ func IsProcessRunning(pid int) bool {
 	}
 	err = process.Signal(syscall.Signal(0))
 	return err == nil
-}
-
-// IsPortAvailable checks if a TCP port is available for binding.
-func IsPortAvailable(port int) bool {
-	addr := fmt.Sprintf("127.0.0.1:%d", port)
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return false
-	}
-	_ = ln.Close()
-	return true
 }
 
 // buildEnv constructs the full environment for the child process.

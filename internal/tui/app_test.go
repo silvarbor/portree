@@ -131,7 +131,11 @@ func TestStartSelected_AlreadyRunningSurfaced(t *testing.T) {
 		Services:        map[string]map[string]*state.ServiceState{},
 		PortAssignments: map[string]int{},
 	}
-	state.SetServiceState(st, "main", "web", state.RunningServiceState(3100, os.Getpid()))
+	service := state.RunningServiceState(3100, os.Getpid())
+	if service.ProcessStart, err = process.StartTime(os.Getpid()); err != nil {
+		t.Fatal(err)
+	}
+	state.SetServiceState(st, "main", "web", service)
 	state.SetPortAssignment(st, "main", "web", 3100)
 	if err := store.Save(st); err != nil {
 		t.Fatalf("saving state: %v", err)

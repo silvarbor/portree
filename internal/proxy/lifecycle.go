@@ -115,8 +115,8 @@ func EnsureRunning(commonRoot string, https bool) error {
 	return fmt.Errorf("proxy did not start within timeout; check %s", logPath)
 }
 
-// ReleaseIfUnused stops the proxy iff no worktree currently has running
-// services. The calling site is responsible for stopping its own services
+// ReleaseIfUnused stops the proxy iff no worktree currently has a running or
+// unverified service. The calling site is responsible for stopping its own services
 // before invoking this — only services that remain alive after that count
 // toward "still in use".
 func ReleaseIfUnused(commonRoot string) error {
@@ -134,7 +134,8 @@ func ReleaseIfUnused(commonRoot string) error {
 		}
 		for branch, services := range st.Services {
 			for svcName, ss := range services {
-				if ss.Status == state.StatusRunning && ss.PID > 0 && process.IsProcessRunning(ss.PID) {
+				// A service that cannot be verified may still use the proxy.
+				if identity := process.IdentifyService(ss); identity == process.ServiceRunning || identity == process.ServiceUnverified {
 					active = append(active, fmt.Sprintf("%s/%s", branch, svcName))
 				}
 			}

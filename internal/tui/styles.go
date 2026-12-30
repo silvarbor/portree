@@ -45,6 +45,10 @@ var (
 			Foreground(colorRed).
 			Render("○ stopped")
 
+	statusUnverified = lipgloss.NewStyle().
+				Foreground(colorGray).
+				Render("? unverified")
+
 	// Footer / help bar
 	helpStyle = lipgloss.NewStyle().
 			Foreground(colorGray).

@@ -28,12 +28,6 @@ Tradeoffs and platform compatibility need analysis. Defer until `portree reset -
 
 **Fix sketch:** derive the name of a detached worktree from its path. This changes proxy addresses for detached worktrees and breaks tools that look up state entries by commit, so it needs a changelog entry.
 
-## `portree down` reports services it did not stop
-
-`StopServices` in `internal/process/manager.go` returns a result without an error for every configured service, including those with no recorded process. `cmd/down.go` counts each one, so it prints "1 service stopped" when it stopped nothing. Reproduced on `7da25e9`.
-
-**Fix sketch:** report from `StopServices` whether a process was signalled, and count only those services.
-
 ## `portree down --prune` loses track of running services
 
 `pruneOrphanedState` in `cmd/down.go` deletes state entries whose name matches no worktree, without checking whether the recorded process is alive. The service keeps running and portree no longer knows its PID. Reproduced on `7da25e9` by committing in a detached worktree with a running service. By reading, removing a worktree with a running service takes the same path.
@@ -41,3 +35,19 @@ Tradeoffs and platform compatibility need analysis. Defer until `portree reset -
 **Workaround:** run `portree down` before committing in a detached worktree or removing a worktree.
 
 **Fix sketch:** stop the live process before deleting its entry, or keep the entry and warn. Update the prune assertions in `spx/49-controls.enabler/controls.md` to match.
+
+## `portree down` ignores a service that is no longer configured
+
+`StopServices` in `internal/process/manager.go` goes through the services of the current configuration. When a service was taken out of `.portree.toml` or renamed while it ran, `portree down` neither stops it nor clears its record.
+
+**Workaround:** run `portree down` before the change of the configuration.
+
+**Fix sketch:** go through the recorded services of the worktree as well.
+
+## Children of a service that ended by itself keep running
+
+A service is found through the PID of its first process. When that process ends by itself and a child of its group runs on, the record counts as one without a process: `portree down` clears it, sends no signal and exits 0. The child can keep the port, and the next `portree up` then says that the port is in use.
+
+**Workaround:** `portree reset` ends a child that listens on the port.
+
+**Fix sketch:** record the start time of the group members, or look for the members of the group before the record is cleared. The ID of the group alone proves nothing after the leader has ended.

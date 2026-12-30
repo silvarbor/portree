@@ -33,6 +33,15 @@ func SetLevel(l Level) {
 	std.mu.Unlock()
 }
 
+// SetOutput sets where messages go and returns the previous destination.
+func SetOutput(w io.Writer) io.Writer {
+	std.mu.Lock()
+	defer std.mu.Unlock()
+	previous := std.out
+	std.out = w
+	return previous
+}
+
 // GetLevel returns the current log level.
 func GetLevel() Level {
 	std.mu.RLock()

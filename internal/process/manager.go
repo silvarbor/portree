@@ -1,6 +1,7 @@
 package process
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -60,6 +61,11 @@ type ServiceResult struct {
 	PID            int
 	Err            error
 	AlreadyRunning bool
+	// Stopped is true when StopServices ended the process of the service.
+	Stopped bool
+	// Stale is true when StopServices cleared a record of another process, whose
+	// PID is in PID. That process got no signal.
+	Stale bool
 }
 
 // StartServices starts services for the given worktree.
@@ -103,118 +109,110 @@ func (m *Manager) StartServices(tree *git.Worktree, serviceFilter string) []Serv
 		logging.Warn("failed to load proxy state for scheme: %v", err)
 	}
 
-	slug := tree.Slug()
-
 	for _, svcName := range services {
 		p, ok := portMap[svcName]
 		if !ok {
 			continue // port allocation failed, already reported
 		}
 
-		// Clean up stale processes (PID dead, status running).
-		m.cleanStale(tree.Branch, svcName)
-
-		// If the service is already running per state, treat this start as a
-		// no-op idempotent success. A second `portree up` from another worktree
-		// must not respawn a service that's already alive — doing so would
-		// overwrite state with a new wrapper PID and leave the original
-		// process orphaned.
-		var existingPID int
+		result := ServiceResult{Branch: tree.Branch, Service: svcName, Port: p}
+		// One lock covers the comparison, the start and the record, so of two
+		// callers one starts the service and the other sees it running.
 		if err := m.store.WithLock(func() error {
 			st, err := m.store.Load()
 			if err != nil {
+				return fmt.Errorf("loading state: %w", err)
+			}
+			if ss := state.GetServiceState(st, tree.Branch, svcName); ss != nil {
+				// A second `portree up` from another worktree must not respawn a
+				// service that's already alive — doing so would overwrite state with
+				// a new wrapper PID and leave the original process orphaned.
+				switch identity, reason := identifyService(ss); identity {
+				case ServiceRunning:
+					result.PID = ss.PID
+					result.AlreadyRunning = true
+					return nil
+				case ServiceUnverified:
+					// The service may still run, so a second one must not start.
+					return reason
+				}
+				if ss.Status == state.StatusRunning {
+					state.SetServiceState(st, tree.Branch, svcName, state.StoppedServiceState(ss.Port))
+					if err := m.store.Save(st); err != nil {
+						return fmt.Errorf("clearing the stale record: %w", err)
+					}
+				}
+			}
+
+			runner, err := m.startRunner(tree, svcName, p, portMap, proxyPorts, proxyScheme)
+			if err != nil {
 				return err
 			}
-			ss := state.GetServiceState(st, tree.Branch, svcName)
-			if ss != nil && ss.Status == state.StatusRunning && ss.PID > 0 && IsProcessRunning(ss.PID) {
-				existingPID = ss.PID
+			pid := runner.PID()
+			result.PID = pid
+			m.setRunner(tree.Branch+":"+svcName, runner)
+
+			record := state.RunningServiceState(p, pid)
+			start, err := readStartTime(pid)
+			if err != nil && !errors.Is(err, ErrNoProcess) {
+				logging.Warn("the record of %s/%s holds no start time: %v", tree.Branch, svcName, err)
+			}
+			record.ProcessStart = start
+			state.SetServiceState(st, tree.Branch, svcName, record)
+			if err := m.store.Save(st); err != nil {
+				logging.Warn("failed to save state after starting %s/%s: %v", tree.Branch, svcName, err)
 			}
 			return nil
 		}); err != nil {
-			results = append(results, ServiceResult{
-				Branch: tree.Branch, Service: svcName, Port: p,
-				Err: fmt.Errorf("loading state: %w", err),
-			})
-			continue
-		}
-		if existingPID > 0 {
-			results = append(results, ServiceResult{
-				Branch: tree.Branch, Service: svcName, Port: p, PID: existingPID,
-				AlreadyRunning: true,
-			})
-			continue
-		}
-
-		// Check if port is available. If not, the port might be held by an orphan process.
-		if !IsPortAvailable(p) {
-			results = append(results, ServiceResult{
-				Branch: tree.Branch, Service: svcName, Port: p,
-				Err: fmt.Errorf("port %d is already in use (orphan process?)", p),
-			})
-			continue
-		}
-
-		svc := m.cfg.Services[svcName]
-		command := m.cfg.CommandForBranch(svcName, tree.Branch)
-		env := m.cfg.EnvForBranch(svcName, tree.Branch)
-
-		dir := tree.Path
-		if svc.Dir != "" {
-			dir = filepath.Join(tree.Path, svc.Dir)
-		}
-
-		// Validate the resolved directory stays within the worktree root.
-		cleanDir := filepath.Clean(dir)
-		cleanRoot := filepath.Clean(tree.Path)
-		if cleanDir != cleanRoot && !strings.HasPrefix(cleanDir, cleanRoot+string(filepath.Separator)) {
-			results = append(results, ServiceResult{
-				Branch: tree.Branch, Service: svcName,
-				Err: fmt.Errorf("service directory %q resolves outside worktree root", svc.Dir),
-			})
-			continue
-		}
-
-		runner := NewRunner(RunnerConfig{
-			ServiceName:          svcName,
-			Branch:               tree.Branch,
-			BranchSlug:           slug,
-			Command:              command,
-			Dir:                  dir,
-			Port:                 p,
-			Env:                  env,
-			LogDir:               filepath.Join(m.store.Dir(), "logs"),
-			AllServicePorts:      portMap,
-			AllServiceProxyPorts: proxyPorts,
-			ProxyScheme:          proxyScheme,
-		})
-
-		pid, err := runner.Start()
-		result := ServiceResult{
-			Branch: tree.Branch, Service: svcName, Port: p, PID: pid, Err: err,
+			result.Err = err
 		}
 		results = append(results, result)
-
-		if err == nil {
-			key := tree.Branch + ":" + svcName
-			m.setRunner(key, runner)
-
-			if err := m.store.WithLock(func() error {
-				st, e := m.store.Load()
-				if e != nil {
-					return e
-				}
-				state.SetServiceState(st, tree.Branch, svcName, state.RunningServiceState(p, pid))
-				return m.store.Save(st)
-			}); err != nil {
-				logging.Warn("failed to save state after starting %s/%s: %v", tree.Branch, svcName, err)
-			}
-		}
 	}
 
 	return results
 }
 
-// StopServices stops services for the given worktree.
+// startRunner starts the process of a service whose record names none.
+func (m *Manager) startRunner(tree *git.Worktree, svcName string, p int, portMap, proxyPorts map[string]int, proxyScheme string) (*Runner, error) {
+	// If the port is not available, it might be held by an orphan process.
+	if !port.IsFree(p) {
+		return nil, fmt.Errorf("port %d is already in use (orphan process?)", p)
+	}
+
+	svc := m.cfg.Services[svcName]
+	dir := tree.Path
+	if svc.Dir != "" {
+		dir = filepath.Join(tree.Path, svc.Dir)
+	}
+
+	// Validate the resolved directory stays within the worktree root.
+	cleanDir := filepath.Clean(dir)
+	cleanRoot := filepath.Clean(tree.Path)
+	if cleanDir != cleanRoot && !strings.HasPrefix(cleanDir, cleanRoot+string(filepath.Separator)) {
+		return nil, fmt.Errorf("service directory %q resolves outside worktree root", svc.Dir)
+	}
+
+	runner := NewRunner(RunnerConfig{
+		ServiceName:          svcName,
+		Branch:               tree.Branch,
+		BranchSlug:           tree.Slug(),
+		Command:              m.cfg.CommandForBranch(svcName, tree.Branch),
+		Dir:                  dir,
+		Port:                 p,
+		Env:                  m.cfg.EnvForBranch(svcName, tree.Branch),
+		LogDir:               filepath.Join(m.store.Dir(), "logs"),
+		AllServicePorts:      portMap,
+		AllServiceProxyPorts: proxyPorts,
+		ProxyScheme:          proxyScheme,
+	})
+	if _, err := runner.Start(); err != nil {
+		return nil, err
+	}
+	return runner, nil
+}
+
+// StopServices stops services for the given worktree. It signals only a process
+// that is known to be the service.
 func (m *Manager) StopServices(tree *git.Worktree, serviceFilter string) []ServiceResult {
 	var results []ServiceResult
 	services := m.targetServices(serviceFilter)
@@ -223,67 +221,56 @@ func (m *Manager) StopServices(tree *git.Worktree, serviceFilter string) []Servi
 		key := tree.Branch + ":" + svcName
 		result := ServiceResult{Branch: tree.Branch, Service: svcName}
 
-		// Try runner first.
+		// The runner knows whether the service that this process started still runs.
+		var stopErr error
 		if runner, ok := m.getRunner(key); ok {
-			result.Err = runner.Stop()
-			m.deleteRunner(key)
-		} else {
-			// Fall back to PID from state.
-			if err := m.store.WithLock(func() error {
-				st, e := m.store.Load()
-				if e != nil {
-					return e
-				}
-				ss := state.GetServiceState(st, tree.Branch, svcName)
-				if ss != nil && ss.PID > 0 && IsProcessRunning(ss.PID) {
-					result.PID = ss.PID
-					result.Err = StopPID(ss.PID)
-				}
-				return nil
-			}); err != nil {
-				result.Err = err
+			result.Stopped = runner.IsRunning()
+			if stopErr = runner.Stop(); stopErr != nil {
+				logging.Warn("stopping %s/%s: %v", tree.Branch, svcName, stopErr)
 			}
+			m.deleteRunner(key)
 		}
 
-		// Update state to stopped.
+		// The record can name a service that another process started since. One lock
+		// covers the comparison, the signal and the update, so a second caller sees
+		// either the running service or the cleared record.
 		if err := m.store.WithLock(func() error {
 			st, e := m.store.Load()
 			if e != nil {
 				return e
 			}
 			ss := state.GetServiceState(st, tree.Branch, svcName)
-			portVal := 0
-			if ss != nil {
-				portVal = ss.Port
+			if ss == nil {
+				ss = state.StoppedServiceState(0)
 			}
-			state.SetServiceState(st, tree.Branch, svcName, state.StoppedServiceState(portVal))
+			switch identity, reason := identifyService(ss); identity {
+			case ServiceNotRunning:
+				if stopErr != nil {
+					return stopErr // a child of the service still runs
+				}
+			case ServiceRunning:
+				result.PID = ss.PID
+				if err := StopPID(ss.PID); err != nil {
+					return err
+				}
+				result.Stopped = true
+			case ServiceStale:
+				result.PID = ss.PID
+				result.Stale = true
+			case ServiceUnverified:
+				result.PID = ss.PID
+				return reason
+			}
+			state.SetServiceState(st, tree.Branch, svcName, state.StoppedServiceState(ss.Port))
 			return m.store.Save(st)
 		}); err != nil {
-			logging.Warn("failed to update state after stopping %s/%s: %v", tree.Branch, svcName, err)
+			result.Err = err
 		}
 
 		results = append(results, result)
 	}
 
 	return results
-}
-
-// cleanStale checks if a previously recorded process is dead and cleans up state.
-func (m *Manager) cleanStale(branch, service string) {
-	if err := m.store.WithLock(func() error {
-		st, err := m.store.Load()
-		if err != nil {
-			return err
-		}
-		ss := state.GetServiceState(st, branch, service)
-		if ss != nil && ss.Status == state.StatusRunning && ss.PID > 0 && !IsProcessRunning(ss.PID) {
-			state.SetServiceState(st, branch, service, state.StoppedServiceState(ss.Port))
-			return m.store.Save(st)
-		}
-		return nil
-	}); err != nil {
-		logging.Warn("failed to clean stale state for %s/%s: %v", branch, service, err)
-	}
 }
 
 // targetServices returns sorted service names, optionally filtered.

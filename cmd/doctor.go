@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/fairy-pitta/portree/internal/config"
 	"github.com/fairy-pitta/portree/internal/git"
@@ -178,24 +179,31 @@ func checkStaleState(root string) checkResult {
 		return checkResult{name: "state file healthy", ok: false, detail: err.Error()}
 	}
 
-	var staleDetails []string
+	var staleDetails, unverified []string
 	for branch, services := range st.Services {
 		for svcName, ss := range services {
-			if ss.Status == state.StatusRunning && ss.PID > 0 && !process.IsProcessRunning(ss.PID) {
+			if ss.Status != state.StatusRunning {
+				continue
+			}
+			switch process.IdentifyService(ss) {
+			case process.ServiceNotRunning, process.ServiceStale:
 				staleDetails = append(staleDetails, fmt.Sprintf("%s/%s (PID %d)", branch, svcName, ss.PID))
+			case process.ServiceUnverified:
+				unverified = append(unverified, fmt.Sprintf("%s/%s (PID %d)", branch, svcName, ss.PID))
 			}
 		}
 	}
 
+	var details []string
 	if len(staleDetails) > 0 {
-		return checkResult{
-			name:   "state file healthy",
-			ok:     false,
-			detail: fmt.Sprintf("%d stale: %v (run 'portree down --prune' to clear)", len(staleDetails), staleDetails),
-		}
+		sort.Strings(staleDetails)
+		details = append(details, fmt.Sprintf("%d stale: %v (run 'portree down --prune' to clear)", len(staleDetails), staleDetails))
 	}
-
-	return checkResult{name: "state file healthy", ok: true}
+	if len(unverified) > 0 {
+		sort.Strings(unverified)
+		details = append(details, fmt.Sprintf("%d unverified: %v ('portree down --service <name>' in its worktree says what to do)", len(unverified), unverified))
+	}
+	return checkResult{name: "state file healthy", ok: len(staleDetails) == 0, detail: strings.Join(details, "; ")}
 }
 
 func checkStaleWorktrees(root, cwd string) checkResult {

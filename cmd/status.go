@@ -115,8 +115,11 @@ func emitStatusHuman(statuses []status.WorktreeStatus) error {
 			tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 			for _, svc := range ws.Services {
 				marker := "✗"
-				if svc.Status == state.StatusRunning {
+				switch svc.Status {
+				case state.StatusRunning:
 					marker = "✓"
+				case state.StatusUnverified:
+					marker = "?"
 				}
 				portCell := "—"
 				if svc.Port > 0 {

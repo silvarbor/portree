@@ -6,8 +6,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
-	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -34,8 +32,9 @@ the port.
 
 Use --all to reset every worktree's allocated ports in one invocation.
 
-After reset, the affected services are marked stopped in state. The next
-'portree up' starts cleanly.`,
+After reset, all services of the worktree are marked stopped in state, so a
+service that runs without listening on its port runs on without a record. A
+service whose port could not be checked keeps its record, and the command fails.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		// Reset relies on `lsof` to enumerate listeners by port. macOS ships it,
 		// but on minimal Linux images (Alpine, slim Ubuntu, Docker bases) it's
@@ -77,7 +76,7 @@ After reset, the affected services are marked stopped in state. The next
 		}
 		sort.Strings(serviceNames)
 
-		killed := 0
+		killed, failed := 0, 0
 		for _, tree := range trees {
 			if tree.IsBare {
 				continue
@@ -88,14 +87,20 @@ After reset, the affected services are marked stopped in state. The next
 					// No port allocated yet — nothing to reset.
 					continue
 				}
-				pids := pidsListeningOn(p)
-				for _, pid := range pids {
-					logging.Info("Killing PID %d holding %s/%s port %d", pid, tree.Branch, svcName, p)
-					terminatePID(pid)
+				listeners, err := process.ListenersOn(p)
+				if err != nil {
+					// The service may still run, so its record stays.
+					logging.Error("resetting %s/%s on port %d: %v; no process was signaled and the record was kept", tree.Branch, svcName, p, err)
+					failed++
+					continue
+				}
+				for _, listener := range listeners {
+					logging.Info("Killing PID %d holding %s/%s port %d", listener.PID, tree.Branch, svcName, p)
+					terminatePID(listener.PID)
 					killed++
 				}
-				// Mark the service stopped in state regardless — even if no PID
-				// was holding the port, the recorded state may be inconsistent.
+				// Mark the service stopped in state, even if no PID was holding
+				// the port, because the recorded state may be inconsistent.
 				if err := store.WithLock(func() error {
 					st, e := store.Load()
 					if e != nil {
@@ -144,48 +149,38 @@ After reset, the affected services are marked stopped in state. The next
 			sort.Ints(ports)
 
 			for _, p := range ports {
-				for _, pid := range pidsListeningOn(p) {
-					if pid == legitimateProxyPID {
-						logging.Verbose("Skipping legitimate proxy PID %d on port %d", pid, p)
+				listeners, err := process.ListenersOn(p)
+				if err != nil {
+					logging.Error("resetting proxy port %d: %v; no process was signaled", p, err)
+					failed++
+					continue
+				}
+				for _, listener := range listeners {
+					if listener.PID == legitimateProxyPID {
+						logging.Verbose("Skipping legitimate proxy PID %d on port %d", listener.PID, p)
 						continue
 					}
-					logging.Info("Killing PID %d holding proxy port %d", pid, p)
-					terminatePID(pid)
+					logging.Info("Killing PID %d holding proxy port %d", listener.PID, p)
+					terminatePID(listener.PID)
 					killed++
 				}
 			}
 		}
 
-		if killed == 0 {
+		if killed == 0 && failed == 0 {
 			logging.Info("No processes were holding allocated ports.")
-		} else {
+		} else if killed > 0 {
 			noun := "processes"
 			if killed == 1 {
 				noun = "process"
 			}
 			logging.Info("✓ %d %s killed", killed, noun)
 		}
+		if failed > 0 {
+			return fmt.Errorf("could not reset %d of the ports", failed)
+		}
 		return nil
 	},
-}
-
-// pidsListeningOn returns PIDs of processes listening on the given TCP port.
-// Relies on `lsof`. Callers MUST verify lsof is on PATH before invoking
-// (the reset command does this upfront in its RunE).
-func pidsListeningOn(p int) []int {
-	cmd := exec.Command("lsof", "-nP", "-iTCP:"+strconv.Itoa(p), "-sTCP:LISTEN", "-t")
-	out, err := cmd.Output()
-	if err != nil {
-		// lsof exits non-zero when nothing matches. Treat as empty.
-		return nil
-	}
-	var pids []int
-	for _, line := range strings.Fields(string(out)) {
-		if pid, err := strconv.Atoi(line); err == nil && pid > 0 {
-			pids = append(pids, pid)
-		}
-	}
-	return pids
 }
 
 // terminatePID sends SIGTERM to the process group; if still alive after the
@@ -197,7 +192,8 @@ func terminatePID(pid int) {
 		// Process already gone.
 		return
 	}
-	_ = syscall.Kill(-pgid, syscall.SIGTERM)
+	target := signalTarget(pid, pgid)
+	_ = syscall.Kill(target, syscall.SIGTERM)
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		if !process.IsProcessRunning(pid) {
@@ -205,7 +201,7 @@ func terminatePID(pid int) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	_ = syscall.Kill(target, syscall.SIGKILL)
 	// Brief wait for kernel to reap.
 	for i := 0; i < 10; i++ {
 		if !process.IsProcessRunning(pid) {
@@ -213,6 +209,15 @@ func terminatePID(pid int) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// signalTarget returns what kill takes for the group. For group 1, as in a container,
+// it is the process alone, because kill takes -1 for every process.
+func signalTarget(pid, pgid int) int {
+	if pgid <= 1 {
+		return pid
+	}
+	return -pgid
 }
 
 func init() {

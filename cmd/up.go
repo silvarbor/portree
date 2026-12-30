@@ -70,6 +70,7 @@ var upCmd = &cobra.Command{
 
 		totalStarted := 0
 		totalAlreadyRunning := 0
+		totalFailed := 0
 		for _, tree := range trees {
 			if tree.IsBare {
 				continue
@@ -80,6 +81,7 @@ var upCmd = &cobra.Command{
 				switch {
 				case r.Err != nil:
 					logging.Error("starting %s/%s: %v", r.Branch, r.Service, r.Err)
+					totalFailed++
 				case r.AlreadyRunning:
 					logging.Info("%s for %s already running (PID %d)", r.Service, r.Branch, r.PID)
 					totalAlreadyRunning++
@@ -115,6 +117,9 @@ var upCmd = &cobra.Command{
 			}
 		}
 
+		if totalFailed > 0 {
+			return fmt.Errorf("could not start %d of the services", totalFailed)
+		}
 		return nil
 	},
 }
