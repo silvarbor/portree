@@ -149,8 +149,9 @@ var proxyStopCmd = &cobra.Command{
 	Short: "Stop the reverse proxy",
 	Long: `Stop a running reverse proxy process.
 
-Sends SIGTERM to the proxy process recorded in the state file
-and updates the state to stopped.`,
+Sends SIGTERM to the proxy process recorded in the state file, waits until
+the process has ended, and updates the state to stopped. If the process does
+not end in time, the command reports it, leaves it running, and fails.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		stateDir := filepath.Join(commonRoot, ".portree")
 		store, err := state.NewFileStore(stateDir)
@@ -168,18 +169,19 @@ and updates the state to stopped.`,
 		}
 
 		if st.Proxy.PID > 0 && st.Proxy.Status == state.StatusRunning {
-			// Send SIGTERM to the proxy process.
-			proc, err := os.FindProcess(st.Proxy.PID)
-			if err == nil {
-				if sigErr := proc.Signal(syscall.SIGTERM); sigErr != nil {
-					logging.Warn("failed to send SIGTERM to proxy process %d: %v", st.Proxy.PID, sigErr)
-				}
+			proxyPID := st.Proxy.PID
+			if err := proxy.StopAndWait(proxyPID, proxy.StopTimeout(len(cfg.Services))); err != nil {
+				return err
 			}
 
 			if err := store.WithLock(func() error {
 				st, e := store.Load()
 				if e != nil {
 					return e
+				}
+				if st.Proxy.PID != proxyPID {
+					// The proxy recorded its own stop, or a new one has started.
+					return nil
 				}
 				st.Proxy = state.ProxyState{Status: state.StatusStopped}
 				return store.Save(st)
