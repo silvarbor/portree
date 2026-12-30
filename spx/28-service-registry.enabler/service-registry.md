@@ -26,5 +26,5 @@ A port is in use when a process listens on it at `127.0.0.1`, `0.0.0.0`, `::1` o
 
 ### Compliance
 
-- ALWAYS: the assignment of a port, `portree up` and `portree reset` tell a free port from one in use as [Free ports](#free-ports) defines ([test](../../internal/port/free_scenario_l1_test.go))
+- ALWAYS: the assignment of a port by hash, `portree up` and `portree reset` tell a free port from one in use as [Free ports](#free-ports) defines ([test](../../internal/port/free_scenario_l1_test.go), [test](../49-controls.enabler/tests/servicerecord_scenario_l2_test.go))
 - ALWAYS: port assignments are persisted to disk — assignments survive a process restart and are restored on next load ([test](tests/registry_compliance_l1_test.go))
