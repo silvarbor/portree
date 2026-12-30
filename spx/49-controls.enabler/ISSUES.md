@@ -8,6 +8,7 @@ The proxy record in `.portree/state.json` holds a PID, a status and the HTTPS fl
 - `portree proxy stop` sends it SIGTERM. When the process ignores that, the command times out on every call and keeps the record.
 - `portree up --ensure-proxy` takes it for the running proxy and starts none.
 - `portree status` and the dashboard report the proxy as running.
+- `portree reset --proxy-port` takes it for the running proxy. When it listens on the proxy port, the command leaves it there, so the port stays taken.
 
 **Workaround:** set `proxy` in `state.json` to `{"pid": 0, "status": "stopped"}`. That ends no process.
 
