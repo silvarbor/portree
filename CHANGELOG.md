@@ -22,7 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `portree status`, `portree ls` and the dashboard no longer show a service as reachable through the proxy when only the proxy itself answered, such as with its 404 for a service that never ran. The proxy sets the header `X-Portree-Forwarded` on the answers of services. A proxy of an older version does not set it, so every service shows as unreachable until that proxy is restarted
+- `portree status`, `portree ls` and the dashboard no longer show a service as reachable through the proxy when only the proxy itself answered, such as with its 404 for a service that never ran. The proxy sets the header `X-Portree-Forwarded` on the answers of services. A proxy of an older version does not set it, so every service shows as unreachable until that proxy is restarted with `portree proxy stop` and `portree up --ensure-proxy`
+- `portree ls` no longer shows proxy URLs when the recorded proxy has ended. It uses the same condition as `portree status`
 - The probe of a proxy URL no longer follows redirects. A redirect counts as the answer of the service
 - Process lifecycle race: `done` channel now initialized before `cmd.Start()`
 - Double `cmd.Wait()` crash replaced with single-goroutine done channel

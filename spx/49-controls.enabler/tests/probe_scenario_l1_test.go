@@ -1,4 +1,4 @@
-package status
+package controls_test
 
 import (
 	"net/http"
@@ -8,12 +8,13 @@ import (
 	"time"
 
 	"github.com/fairy-pitta/portree/internal/proxy"
+	"github.com/fairy-pitta/portree/internal/status"
 )
 
-func TestProbeProxyURLsAcceptsOnlyAnswersOfService(t *testing.T) {
+func TestProbeAcceptsOnlyAnswersOfService(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		status int
+		code   int
 		marked bool
 		want   bool
 	}{
@@ -31,10 +32,10 @@ func TestProbeProxyURLsAcceptsOnlyAnswersOfService(t *testing.T) {
 				if tc.marked {
 					w.Header().Set(proxy.ForwardedHeader, "1")
 				}
-				w.WriteHeader(tc.status)
+				w.WriteHeader(tc.code)
 			}))
 			defer server.Close()
-			if got := ProbeProxyURLs([]string{server.URL}, 5*time.Second); got[0] != tc.want {
+			if got := status.ProbeProxyURLs([]string{server.URL}, 5*time.Second); got[0] != tc.want {
 				t.Errorf("reachable = %v, want %v", got[0], tc.want)
 			}
 		})
@@ -51,7 +52,7 @@ func TestProbeDoesNotFollowRedirect(t *testing.T) {
 	}))
 	defer service.Close()
 
-	if got := ProbeProxyURLs([]string{service.URL}, 5*time.Second); !got[0] {
+	if got := status.ProbeProxyURLs([]string{service.URL}, 5*time.Second); !got[0] {
 		t.Error("a service that redirects is not reachable")
 	}
 	if asked.Load() {

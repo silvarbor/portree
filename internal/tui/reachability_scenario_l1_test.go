@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -81,5 +82,30 @@ func TestDashboardShowsServiceReachableOnlyWhenItAnswers(t *testing.T) {
 		if !strings.Contains(view, marker+row.URL) {
 			t.Errorf("the dashboard does not show %q:\n%s", marker+row.URL, view)
 		}
+	}
+}
+
+func TestDashboardShowsNoProxyURLForStaleProxyRecord(t *testing.T) {
+	ended := exec.Command("true")
+	if err := ended.Run(); err != nil {
+		t.Fatal(err)
+	}
+	m := testModel(t, nil)
+	m.cfg = &config.Config{Services: map[string]config.ServiceConfig{"web": {ProxyPort: 19000}}}
+	m.trees = []git.Worktree{{Path: t.TempDir(), Branch: "main"}}
+	if err := m.store.Save(&state.State{
+		Services:        map[string]map[string]*state.ServiceState{},
+		PortAssignments: map[string]int{},
+		Proxy:           state.ProxyState{PID: ended.Process.Pid, Status: state.StatusRunning},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m.proxyRunning = true
+	m.Update(m.refreshStatus())
+	if m.proxyRunning {
+		t.Error("the dashboard shows a proxy that has ended as running")
+	}
+	if len(m.rows) != 1 || m.rows[0].URL != "" {
+		t.Errorf("rows = %+v, want one without a proxy URL", m.rows)
 	}
 }

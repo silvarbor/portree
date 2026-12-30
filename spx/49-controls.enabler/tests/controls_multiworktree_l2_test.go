@@ -709,8 +709,12 @@ func TestLsShowsProxyURLAndReachability(t *testing.T) {
 	if !strings.Contains(tableStdout, ".localhost:19000") {
 		t.Errorf("ls table should include URL on .localhost:19000; got:\n%s", tableStdout)
 	}
-	if !strings.Contains(tableStdout, "URL") {
-		t.Errorf("ls table should include a URL column header when proxy is running; got:\n%s", tableStdout)
+	header, _, _ := strings.Cut(tableStdout, "\n")
+	if url, port := strings.Index(header, "URL"), strings.Index(header, "PORT"); url < 0 || port < url {
+		t.Errorf("ls table should have a URL column before the PORT column when proxy is running; got:\n%s", tableStdout)
+	}
+	if strings.Contains(tableStdout, "(unreachable)") {
+		t.Errorf("ls table should not mark the URL of a service that answers; got:\n%s", tableStdout)
 	}
 }
 

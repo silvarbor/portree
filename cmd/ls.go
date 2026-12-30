@@ -114,7 +114,7 @@ Use --json to output the result as a JSON array for scripting and automation.`,
 
 func buildLsEntries(trees []git.Worktree, serviceNames []string, st *state.State, c *config.Config, proxy *state.ProxyState) []lsEntry {
 	// Determine proxy scheme and whether proxy is available.
-	proxyRunning := proxy != nil && proxy.Status == state.StatusRunning && proxy.PID > 0
+	proxyRunning := proxy != nil && status.ProxyRunning(*proxy)
 	scheme := "http"
 	if proxy != nil && proxy.HTTPS {
 		scheme = "https"
