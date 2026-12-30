@@ -11,54 +11,59 @@ import (
 	"github.com/fairy-pitta/portree/internal/state"
 )
 
-// TestProxyStopClearsRecordOfForeignProcess checks that a recorded PID which now
-// belongs to a process of another user is treated as a stale record. The signal
-// call is injected, so the test shows that no signal is sent.
-func TestProxyStopClearsRecordOfForeignProcess(t *testing.T) {
+// stopWithRecord runs `proxy stop` on a record of PID 1, which belongs to another
+// user. The signal call is injected to show whether a signal is sent. A user gets
+// here when PID 1 stands for any process that received the PID of the proxy.
+func stopWithRecord(t *testing.T, record state.ProxyState) (stderr string, after state.ProxyState, stopErr error) {
+	t.Helper()
 	dir := setupTestRepo(t)
 	resetRootCmd()
-
 	store, err := state.NewFileStore(filepath.Join(dir, ".portree"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// PID 1 is always alive, and its start time differs from the recorded one.
-	if err := store.Save(&state.State{
-		Proxy: state.ProxyState{PID: 1, Status: state.StatusRunning, ProcessStart: "earlier"},
-	}); err != nil {
+	if err := store.Save(&state.State{Proxy: record}); err != nil {
 		t.Fatal(err)
 	}
-
 	original := signalProxy
 	t.Cleanup(func() { signalProxy = original })
-	var signaled []int
 	signalProxy = func(pid int, _ syscall.Signal) error {
-		signaled = append(signaled, pid)
+		t.Errorf("process %d was signaled", pid)
 		return syscall.EPERM
 	}
-
-	var stopErr error
-	stderr := captureStderr(t, func() {
+	stderr = captureStderr(t, func() {
 		// The flag keeps its value between tests, and quiet hides warnings.
 		rootCmd.SetArgs([]string{"proxy", "stop", "--quiet=false"})
 		stopErr = rootCmd.Execute()
 	})
-
-	if stopErr != nil {
-		t.Errorf("proxy stop failed: %v", stopErr)
-	}
-	if len(signaled) != 0 {
-		t.Errorf("signaled %v, want no process", signaled)
-	}
-	if !strings.Contains(stderr, "stale proxy record") {
-		t.Errorf("stderr %q does not warn about the stale proxy record", stderr)
-	}
 	st, err := store.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Proxy.PID != 0 || st.Proxy.Status != state.StatusStopped {
-		t.Errorf("proxy record = %+v, want it cleared", st.Proxy)
+	return stderr, st.Proxy, stopErr
+}
+
+func TestProxyStopClearsRecordOfForeignProcess(t *testing.T) {
+	stderr, after, err := stopWithRecord(t, state.ProxyState{PID: 1, Status: state.StatusRunning, ProcessStart: "earlier"})
+	if err != nil {
+		t.Errorf("proxy stop failed: %v", err)
+	}
+	if !strings.Contains(stderr, "stale proxy record") {
+		t.Errorf("stderr %q does not warn about the stale proxy record", stderr)
+	}
+	if after != (state.ProxyState{Status: state.StatusStopped}) {
+		t.Errorf("proxy record = %+v, want it cleared", after)
+	}
+}
+
+func TestProxyStopKeepsRecordOfForeignProcessWithoutStartTime(t *testing.T) {
+	record := state.ProxyState{PID: 1, Status: state.StatusRunning}
+	_, after, err := stopWithRecord(t, record)
+	if err == nil || !strings.Contains(err.Error(), "cannot tell whether process 1 is the proxy") {
+		t.Errorf("err = %v, want it to say that the process is unverified", err)
+	}
+	if after != record {
+		t.Errorf("proxy record = %+v, want it kept as %+v", after, record)
 	}
 }
 

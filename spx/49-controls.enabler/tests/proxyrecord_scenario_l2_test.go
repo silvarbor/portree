@@ -152,6 +152,9 @@ func TestUnverifiedProxyRecordSignalsNoProcess(t *testing.T) {
 			if !strings.Contains(stderr, "cannot tell whether process "+strconv.Itoa(pid)) {
 				t.Errorf("stderr %q does not say that the process is unverified", stderr)
 			}
+			if !strings.Contains(stderr, "portree up --ensure-proxy") {
+				t.Errorf("stderr %q does not name the way out when the process is not the proxy", stderr)
+			}
 			if status, recorded := readProxyState(t, mainDir); status != "running" || recorded != pid {
 				t.Errorf("proxy record = %q, %d, want it kept", status, recorded)
 			}
@@ -203,8 +206,72 @@ func TestUpEnsureProxyKeepsUnverifiedProxy(t *testing.T) {
 	if !strings.Contains(stderr, "cannot tell whether process "+strconv.Itoa(pid)) {
 		t.Errorf("stderr %q does not say that the process is unverified", stderr)
 	}
+	if !strings.Contains(stderr, "port 19000 is in use") || !strings.Contains(stderr, "free the port") {
+		t.Errorf("stderr %q does not name the port to free", stderr)
+	}
 	if status, recorded := readProxyState(t, mainDir); status != "running" || recorded != pid {
 		t.Errorf("proxy record = %q, %d, want it kept", status, recorded)
+	}
+}
+
+// TestUpEnsureProxyFailsWhilePortInUse checks that a stale record does not hide
+// that no proxy can start: the listener on the proxy port is not the proxy.
+func TestUpEnsureProxyFailsWhilePortInUse(t *testing.T) {
+	mainDir := setupTestRepo(t)
+	pid, running := startBystander(t, proxyAddr)
+	writeProxyRecord(t, mainDir, pid, staleStart)
+	t.Cleanup(func() { runPortree(t, mainDir, "down", "--all") })
+
+	if _, stderr, code := runPortree(t, mainDir, "up", "--ensure-proxy"); code == 0 {
+		t.Errorf("exit 0, want an error, because no proxy started; stderr: %s", stderr)
+	}
+	if !running() {
+		t.Error("the command ended an unrelated process")
+	}
+}
+
+// TestDownReleaseProxyKeepsRecordInUse checks that a running service of another
+// worktree keeps the record as it is, whatever process it names.
+func TestDownReleaseProxyKeepsRecordInUse(t *testing.T) {
+	for name, start := range map[string]string{"stale": staleStart, "unverified": ""} {
+		t.Run(name, func(t *testing.T) {
+			mainDir := setupTestRepo(t)
+			pid, running := startBystander(t, "")
+			writeProxyRecord(t, mainDir, pid, start)
+			addRunningService(t, mainDir, "feature", os.Getpid())
+
+			_, stderr, code := runPortree(t, mainDir, "down", "--release-proxy")
+			if code != 0 || !strings.Contains(stderr, "still in use by: feature/web") {
+				t.Errorf("exit %d, stderr %q, want it to name the running service", code, stderr)
+			}
+			if !running() {
+				t.Error("the command ended the recorded process")
+			}
+			if status, recorded := readProxyState(t, mainDir); status != "running" || recorded != pid {
+				t.Errorf("proxy record = %q, %d, want it kept", status, recorded)
+			}
+		})
+	}
+}
+
+// addRunningService adds a service of another worktree to the state file.
+func addRunningService(t *testing.T, mainDir, branch string, pid int) {
+	t.Helper()
+	path := filepath.Join(mainDir, ".portree", "state.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st map[string]any
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatal(err)
+	}
+	st["services"] = map[string]any{branch: map[string]any{"web": map[string]any{"pid": pid, "status": "running"}}}
+	if raw, err = json.Marshal(st); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -274,6 +341,12 @@ func TestResetProxyPortComparesProxyRecord(t *testing.T) {
 			}
 			if said := strings.Contains(stderr, "cannot tell whether process"); said != tc.kept {
 				t.Errorf("stderr says unverified: %v, want %v; stderr: %s", said, tc.kept, stderr)
+			}
+			if strings.Contains(stderr, "No unrelated processes") {
+				t.Errorf("stderr %q says that no process held the port", stderr)
+			}
+			if tc.kept && !strings.Contains(stderr, "end it with `kill "+strconv.Itoa(pid)+"`") {
+				t.Errorf("stderr %q does not say how to free the port", stderr)
 			}
 		})
 	}

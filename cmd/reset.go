@@ -115,6 +115,7 @@ After reset, the affected services are marked stopped in state. The next
 			}
 		}
 
+		unverifiedKept := false
 		if resetProxyPort {
 			// Read the proxy PID once so we kill neither our own proxy nor a
 			// process that may be our proxy.
@@ -152,7 +153,8 @@ After reset, the affected services are marked stopped in state. The next
 				for _, pid := range pidsListeningOn(p) {
 					if pid == protectedPID {
 						if identity == proxy.Unverified {
-							logging.Warn("port %d: %s", p, proxy.UnverifiedMessage(pid))
+							unverifiedKept = true
+							logging.Warn("port %d is still in use: %s. To free the port, end it with `kill %d`", p, proxy.UnverifiedMessage(pid), pid)
 						} else {
 							logging.Verbose("Skipping legitimate proxy PID %d on port %d", pid, p)
 						}
@@ -165,9 +167,12 @@ After reset, the affected services are marked stopped in state. The next
 			}
 		}
 
-		if killed == 0 {
-			logging.Info("No processes were holding allocated ports.")
-		} else {
+		switch {
+		case killed == 0 && unverifiedKept:
+			// The warning above says which process still holds the port.
+		case killed == 0:
+			logging.Info("No unrelated processes were holding allocated ports.")
+		default:
 			noun := "processes"
 			if killed == 1 {
 				noun = "process"

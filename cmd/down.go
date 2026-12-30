@@ -103,9 +103,11 @@ var downCmd = &cobra.Command{
 		}
 
 		if downReleaseProxy {
-			if err := proxy.ReleaseIfUnused(commonRoot, len(cfg.Services)); err != nil {
+			message, err := proxy.ReleaseIfUnused(commonRoot, len(cfg.Services))
+			if err != nil {
 				return err
 			}
+			logging.Info("%s", message)
 		}
 
 		return nil

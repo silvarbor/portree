@@ -42,8 +42,9 @@ func Identify(record state.ProxyState) Identity {
 	}
 }
 
-// UnverifiedMessage tells the user why the process is left alone and what to do.
+// UnverifiedMessage says why the process with the recorded PID is left alone.
+// What the user can do depends on the command, which adds it.
 func UnverifiedMessage(pid int) string {
-	return fmt.Sprintf("cannot tell whether process %d is the proxy, because its start time is missing from the proxy record or could not be read from the system; "+
-		"no signal was sent. If it is the proxy, end it with `kill %d`", pid, pid)
+	return fmt.Sprintf("cannot tell whether process %d is the proxy, because its start time is missing from the proxy record "+
+		"or could not be read from the system; no signal was sent to it", pid)
 }

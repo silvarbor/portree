@@ -114,9 +114,11 @@ var upCmd = &cobra.Command{
 			for _, svc := range cfg.Services {
 				ports = append(ports, svc.ProxyPort)
 			}
-			if err := proxy.EnsureRunning(commonRoot, upProxyHTTPS, ports); err != nil {
+			message, err := proxy.EnsureRunning(commonRoot, upProxyHTTPS, ports)
+			if err != nil {
 				return err
 			}
+			logging.Info("%s", message)
 		}
 
 		return nil

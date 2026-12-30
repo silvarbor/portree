@@ -6,6 +6,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/key"
 
+	"github.com/fairy-pitta/portree/internal/proxy"
 	"github.com/fairy-pitta/portree/internal/state"
 )
 
@@ -133,7 +134,7 @@ func TestRenderTableDashForZeroValues(t *testing.T) {
 
 func TestRenderProxyStatus(t *testing.T) {
 	t.Run("running with ports", func(t *testing.T) {
-		result := renderProxyStatus(true, []int{3000, 8000})
+		result := renderProxyStatus(proxy.Running, []int{3000, 8000})
 		if !strings.Contains(result, "● running") {
 			t.Error("running proxy should show running indicator")
 		}
@@ -146,14 +147,14 @@ func TestRenderProxyStatus(t *testing.T) {
 	})
 
 	t.Run("stopped", func(t *testing.T) {
-		result := renderProxyStatus(false, nil)
+		result := renderProxyStatus(proxy.NotRunning, nil)
 		if !strings.Contains(result, "○ stopped") {
 			t.Error("stopped proxy should show stopped indicator")
 		}
 	})
 
 	t.Run("running with single port", func(t *testing.T) {
-		result := renderProxyStatus(true, []int{3000})
+		result := renderProxyStatus(proxy.Running, []int{3000})
 		if !strings.Contains(result, ":3000") {
 			t.Error("should show single port")
 		}

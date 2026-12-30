@@ -28,29 +28,30 @@ import (
 //
 // When a process has the recorded PID but cannot be verified, the ports decide.
 // When all of them are free, that process does not serve them, so a proxy starts.
-func EnsureRunning(commonRoot string, https bool, ports []int) error {
+//
+// The returned message says what was done.
+func EnsureRunning(commonRoot string, https bool, ports []int) (string, error) {
 	stateDir := filepath.Join(commonRoot, ".portree")
 	store, err := state.NewFileStore(stateDir)
 	if err != nil {
-		return fmt.Errorf("creating state store: %w", err)
+		return "", fmt.Errorf("creating state store: %w", err)
 	}
 
 	record, err := loadRecord(store)
 	if err != nil {
-		return err
+		return "", err
 	}
 	switch Identify(record) {
 	case Running:
-		logging.Info("Proxy already running (PID %d)", record.PID)
-		return nil
+		return fmt.Sprintf("Proxy already running (PID %d)", record.PID), nil
 	case Stale:
-		logging.Warn("replacing the stale proxy record: process %d is not the proxy", record.PID)
+		logging.Warn("ignoring the stale proxy record: process %d is not the proxy", record.PID)
 	case Unverified:
 		for _, port := range ports {
 			if !process.IsPortAvailable(port) {
-				logging.Warn("%s", UnverifiedMessage(record.PID))
-				logging.Warn("port %d is in use, so no new proxy was started", port)
-				return nil
+				message := fmt.Sprintf("Proxy not started, because port %d is in use: %s. If it is the proxy, it keeps serving. "+
+					"If it is not, free the port and try again", port, UnverifiedMessage(record.PID))
+				return message, nil
 			}
 		}
 	}
@@ -58,18 +59,18 @@ func EnsureRunning(commonRoot string, https bool, ports []int) error {
 	// Prepare log file before spawning the daemon.
 	logsDir := filepath.Join(commonRoot, ".portree", "logs")
 	if err := os.MkdirAll(logsDir, 0700); err != nil {
-		return fmt.Errorf("creating logs dir: %w", err)
+		return "", fmt.Errorf("creating logs dir: %w", err)
 	}
 	logPath := filepath.Join(logsDir, "proxy.log")
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
-		return fmt.Errorf("opening proxy log: %w", err)
+		return "", fmt.Errorf("opening proxy log: %w", err)
 	}
 	defer func() { _ = logFile.Close() }()
 
 	exe, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("resolving executable path: %w", err)
+		return "", fmt.Errorf("resolving executable path: %w", err)
 	}
 
 	args := []string{"proxy", "start"}
@@ -84,7 +85,7 @@ func EnsureRunning(commonRoot string, https bool, ports []int) error {
 	daemon.Stderr = logFile
 	daemon.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := daemon.Start(); err != nil {
-		return fmt.Errorf("spawning proxy daemon: %w", err)
+		return "", fmt.Errorf("spawning proxy daemon: %w", err)
 	}
 
 	// Watch for early daemon exit so a crash (bad flag, port already bound,
@@ -97,7 +98,7 @@ func EnsureRunning(commonRoot string, https bool, ports []int) error {
 	for time.Now().Before(deadline) {
 		select {
 		case waitErr := <-exited:
-			return fmt.Errorf("proxy daemon exited before registering: %w; check %s", waitErr, logPath)
+			return "", fmt.Errorf("proxy daemon exited before registering: %w; check %s", waitErr, logPath)
 		default:
 		}
 		var ready bool
@@ -113,24 +114,23 @@ func EnsureRunning(commonRoot string, https bool, ports []int) error {
 			}
 			return nil
 		}); err == nil && ready {
-			logging.Info("Proxy started (PID %d) — log: %s", pid, logPath)
-			return nil
+			return fmt.Sprintf("Proxy started (PID %d) — log: %s", pid, logPath), nil
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return fmt.Errorf("proxy did not start within timeout; check %s", logPath)
+	return "", fmt.Errorf("proxy did not start within timeout; check %s", logPath)
 }
 
 // ReleaseIfUnused stops the proxy iff no worktree currently has running
 // services. The calling site is responsible for stopping its own services
 // before invoking this — only services that remain alive after that count
 // toward "still in use". listeners is the number of proxy ports, which sets how
-// long the proxy may take to end.
-func ReleaseIfUnused(commonRoot string, listeners int) error {
+// long the proxy may take to end. The returned message says what was done.
+func ReleaseIfUnused(commonRoot string, listeners int) (string, error) {
 	stateDir := filepath.Join(commonRoot, ".portree")
 	store, err := state.NewFileStore(stateDir)
 	if err != nil {
-		return fmt.Errorf("creating state store: %w", err)
+		return "", fmt.Errorf("creating state store: %w", err)
 	}
 
 	var active []string
@@ -148,24 +148,21 @@ func ReleaseIfUnused(commonRoot string, listeners int) error {
 		}
 		return nil
 	}); err != nil {
-		return err
+		return "", err
 	}
 
 	if len(active) > 0 {
-		logging.Info("Proxy still in use by: %s", strings.Join(active, ", "))
-		return nil
+		return "Proxy still in use by: " + strings.Join(active, ", "), nil
 	}
 
 	stopped, err := Stop(store, syscall.Kill, StopTimeout(listeners))
 	if err != nil {
-		return err
+		return "", err
 	}
 	if stopped {
-		logging.Info("Proxy stopped.")
-	} else {
-		logging.Info("Proxy not running.")
+		return "Proxy stopped.", nil
 	}
-	return nil
+	return "Proxy not running.", nil
 }
 
 // StopTimeout returns how long a proxy with the given number of listeners may
@@ -196,7 +193,9 @@ func Stop(store *state.FileStore, signal SignalFunc, timeout time.Duration) (boo
 		logging.Warn("clearing the stale proxy record: process %d is not the proxy", record.PID)
 		return false, clearRecord(store, record)
 	case Unverified:
-		return false, errors.New(UnverifiedMessage(record.PID))
+		return false, fmt.Errorf("%s. If it is the proxy, end it with `kill %d`. If it is not, "+
+			"`portree up --ensure-proxy` replaces the record once the proxy ports are free",
+			UnverifiedMessage(record.PID), record.PID)
 	}
 
 	if err := signal(record.PID, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {

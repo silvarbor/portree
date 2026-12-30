@@ -37,13 +37,13 @@ type Model struct {
 	keys       KeyMap
 	trees      []git.Worktree // cached at init
 
-	rows         []ServiceRow
-	cursor       int
-	proxyRunning bool
-	proxyPorts   []int
-	statusMsg    string
-	width        int
-	height       int
+	rows       []ServiceRow
+	cursor     int
+	proxyState proxy.Identity // as of the last refresh
+	proxyPorts []int
+	statusMsg  string
+	width      int
+	height     int
 }
 
 // NewModel creates a new dashboard model.
@@ -117,8 +117,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if e != nil {
 				return e
 			}
-			identity := proxy.Identify(st.Proxy)
-			m.proxyRunning = identity == proxy.Running || identity == proxy.Unverified
+			m.proxyState = proxy.Identify(st.Proxy)
 			return nil
 		}); err != nil {
 			logging.Warn("failed to load proxy state: %v", err)
@@ -154,7 +153,7 @@ func (m *Model) View() string {
 		tableWidth = minTermWidth
 	}
 	table := renderTable(m.rows, m.cursor, tableWidth)
-	proxyLine := renderProxyStatus(m.proxyRunning, m.proxyPorts)
+	proxyLine := renderProxyStatus(m.proxyState, m.proxyPorts)
 	help := renderHelp(m.keys, tableWidth)
 
 	content := fmt.Sprintf("%s\n\n%s\n%s\n%s", title, table, proxyLine, help)
@@ -275,22 +274,25 @@ func (m *Model) startSelected() tea.Msg {
 	return ActionResultMsg{Message: fmt.Sprintf("Started %s for %s", row.Service, row.Branch)}
 }
 
-// toggleProxy starts the shared proxy via proxy.EnsureRunning when stopped,
-// or stops it via proxy.ReleaseIfUnused when running. Mirrors the lifecycle
+// toggleProxy starts the shared proxy via proxy.EnsureRunning when the last
+// refresh showed no running proxy, or stops it via proxy.ReleaseIfUnused when it
+// showed one that runs or cannot be verified. Mirrors the lifecycle
 // semantics of `portree up --ensure-proxy` and `portree down --release-proxy`
 // — it will refuse to stop the proxy if any other worktree still has running
 // services.
 func (m *Model) toggleProxy() tea.Msg {
-	if m.proxyRunning {
-		if err := proxy.ReleaseIfUnused(m.commonRoot, len(m.proxyPorts)); err != nil {
+	if m.proxyState == proxy.Running || m.proxyState == proxy.Unverified {
+		message, err := proxy.ReleaseIfUnused(m.commonRoot, len(m.proxyPorts))
+		if err != nil {
 			return ActionResultMsg{Message: fmt.Sprintf("Error releasing proxy: %v", err), IsError: true}
 		}
-		return ActionResultMsg{Message: "Proxy release requested"}
+		return ActionResultMsg{Message: message}
 	}
-	if err := proxy.EnsureRunning(m.commonRoot, false, m.proxyPorts); err != nil {
+	message, err := proxy.EnsureRunning(m.commonRoot, false, m.proxyPorts)
+	if err != nil {
 		return ActionResultMsg{Message: fmt.Sprintf("Error starting proxy: %v", err), IsError: true}
 	}
-	return ActionResultMsg{Message: "Proxy started"}
+	return ActionResultMsg{Message: message}
 }
 
 func (m *Model) stopSelected() tea.Msg {
