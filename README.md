@@ -44,7 +44,7 @@
 - **Auto proxy lifecycle** — `up --ensure-proxy` starts the proxy in the background; `down --release-proxy` stops it only when no other worktree still needs it
 - **Subdomain reverse proxy** — Access any worktree via `branch-name.localhost:<port>` (no `/etc/hosts` editing required)
 - **HTTPS proxy** — Auto-generated certificates or custom cert/key for local HTTPS (Secure Cookies, Service Workers, etc.)
-- **Reachability indicator** — `portree ls` probes each proxy URL and shows whether the upstream is responding
+- **Reachability indicator** — `portree ls` probes each proxy URL and shows whether the service behind the proxy answers
 - **Environment variable injection** — `$PORT`, `$PT_BRANCH`, `$PT_BACKEND_URL`, etc. are injected automatically
 - **TUI dashboard** — Interactive terminal UI to start, stop, restart, and monitor all services
 - **Process lifecycle** — Graceful shutdown (SIGTERM → SIGKILL), log files, stale PID cleanup

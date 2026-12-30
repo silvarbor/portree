@@ -33,9 +33,9 @@ type WorktreeStatus struct {
 //
 //   - direct: a TCP connection (or HEAD request) to localhost:port — succeeds
 //     iff the service itself is responding regardless of proxy state.
-//   - proxy: a HEAD request to the proxy URL — succeeds iff the proxy is
-//     running AND can reach the service. A 502 from the proxy means proxy is
-//     alive but upstream isn't.
+//   - proxy: a HEAD request to the proxy URL — succeeds iff the service behind
+//     the proxy answers with a status below 500. An answer of the proxy itself
+//     means that the proxy is alive but reaches no service.
 type ServiceStatus struct {
 	Name            string `json:"name"`
 	Port            int    `json:"port"`

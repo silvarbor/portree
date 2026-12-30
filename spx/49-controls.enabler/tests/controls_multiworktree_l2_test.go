@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/fairy-pitta/portree/internal/proxy"
 )
 
 // commitConfig commits .portree.toml so it appears in linked worktrees that
@@ -652,13 +654,14 @@ func TestLsShowsProxyURLAndReachability(t *testing.T) {
 	t.Cleanup(func() { runPortree(t, mainDir, "down") })
 
 	// Stand up an HTTP server on the configured proxy_port (19000) responding
-	// 200 to HEAD. We then mark the proxy as running in state.json so ls's
+	// 200 to HEAD, as the proxy does for a service that answers. We then mark the proxy as running in state.json so ls's
 	// URL-rendering path is triggered, and the probe sees a real listener.
 	listener, err := net.Listen("tcp", "127.0.0.1:19000")
 	if err != nil {
 		t.Skipf("could not bind 127.0.0.1:19000 (left over from another test?): %v", err)
 	}
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(proxy.ForwardedHeader, "1")
 		w.WriteHeader(http.StatusOK)
 	})}
 	go func() { _ = srv.Serve(listener) }()

@@ -1,14 +1,11 @@
 package cmd
 
 import (
-	"crypto/tls"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
-	"sync"
 	"text/tabwriter"
 	"time"
 
@@ -17,6 +14,7 @@ import (
 	"github.com/fairy-pitta/portree/internal/logging"
 	"github.com/fairy-pitta/portree/internal/process"
 	"github.com/fairy-pitta/portree/internal/state"
+	"github.com/fairy-pitta/portree/internal/status"
 	"github.com/spf13/cobra"
 )
 
@@ -171,43 +169,16 @@ func buildLsEntries(trees []git.Worktree, serviceNames []string, st *state.State
 	return entries
 }
 
-// probeReachability issues parallel HEAD requests against each entry's proxy
-// URL with a short timeout. An entry is marked reachable when the proxy
-// returns a status code below 500 — anything 5xx (including 502 Bad Gateway
-// from the proxy when the upstream service is dead) leaves it unreachable.
+// probeReachability marks each entry whose service answers through the proxy, by the
+// same probe as `portree status` and the dashboard.
 func probeReachability(entries []lsEntry, timeout time.Duration) {
-	client := &http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			// Probes target dev servers on `*.localhost` addresses with
-			// auto-generated self-signed certs (per ADR-003). The probe is
-			// loopback-only and never reaches the network — InsecureSkipVerify
-			// is intentional. //nolint:gosec // G402: dev-server probe over loopback
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-		},
-	}
-	var wg sync.WaitGroup
+	urls := make([]string, len(entries))
 	for i := range entries {
-		if entries[i].URL == "" {
-			continue
-		}
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			req, err := http.NewRequest(http.MethodHead, entries[i].URL, nil)
-			if err != nil {
-				return
-			}
-			resp, err := client.Do(req)
-			if resp != nil {
-				_ = resp.Body.Close()
-			}
-			if err == nil && resp.StatusCode < 500 {
-				entries[i].Reachable = true
-			}
-		}(i)
+		urls[i] = entries[i].URL
 	}
-	wg.Wait()
+	for i, reachable := range status.ProbeProxyURLs(urls, timeout) {
+		entries[i].Reachable = reachable
+	}
 }
 
 func printLsTable(entries []lsEntry) error {
