@@ -175,7 +175,7 @@ func (m *Manager) StartServices(tree *git.Worktree, serviceFilter string) []Serv
 // startRunner starts the process of a service whose record names none.
 func (m *Manager) startRunner(tree *git.Worktree, svcName string, p int, portMap, proxyPorts map[string]int, proxyScheme string) (*Runner, error) {
 	// If the port is not available, it might be held by an orphan process.
-	if !IsPortAvailable(p) {
+	if !port.IsFree(p) {
 		return nil, fmt.Errorf("port %d is already in use (orphan process?)", p)
 	}
 

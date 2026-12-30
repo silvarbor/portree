@@ -5,6 +5,8 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+
+	"github.com/fairy-pitta/portree/internal/port"
 )
 
 // Listener is a process that listens on a port, and its process group.
@@ -23,9 +25,9 @@ var (
 
 // ListenersOn returns the processes that listen on the TCP port. No listener and no
 // error means that the port is free.
-func ListenersOn(port int) ([]Listener, error) {
-	found, err := askLsof(port)
-	if err == nil && len(found) == 0 && !IsPortAvailable(port) {
+func ListenersOn(p int) ([]Listener, error) {
+	found, err := askLsof(p)
+	if err == nil && len(found) == 0 && !port.IsFree(p) {
 		return nil, ErrHiddenListener
 	}
 	return found, err

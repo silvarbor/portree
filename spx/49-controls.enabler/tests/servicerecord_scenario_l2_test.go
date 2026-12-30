@@ -112,6 +112,9 @@ var serviceRecords = map[string]struct {
 	"by port":    {"parent=127.0.0.1:19950", ""},
 	"unverified": {"idle", ""},
 	"stale":      {"listen=127.0.0.1:19950", "not the start time of any process"},
+	// The same, with a listener on all addresses, as many development servers have.
+	"stale, all IPv4": {"listen=0.0.0.0:19950", "not the start time of any process"},
+	"stale, all":      {"listen=:19950", "not the start time of any process"},
 }
 
 const servicePort = 19950
@@ -631,6 +634,56 @@ func TestLsofThatShowsNoListener(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestPortInUseOnAllAddresses(t *testing.T) {
+	for _, kind := range []string{"stale, all IPv4", "stale, all"} {
+		t.Run("up/"+kind, func(t *testing.T) {
+			dir, _, running := setupServiceRecord(t, kind, "")
+			_, stderr, code := runPortree(t, dir, "up")
+			if code == 0 {
+				t.Error("exit 0, want an error")
+			}
+			wantOutput(t, stderr, "port 19950 is already in use")
+			if !running() {
+				t.Error("up ended the process that listens")
+			}
+			if pid := recordedPID(t, dir, ""); pid != 0 {
+				t.Errorf("the record names process %d, want none", pid)
+			}
+		})
+		t.Run("reset/"+kind, func(t *testing.T) {
+			dir, pid, running := setupServiceRecord(t, kind, "")
+			standInLsof(t, "")
+			_, stderr, code := runPortree(t, dir, "reset")
+			if code == 0 {
+				t.Error("exit 0, want an error")
+			}
+			wantOutput(t, stderr, "the port is in use", "no process was signaled")
+			if !running() || recordedPID(t, dir, "") != pid {
+				t.Error("the process or its record was not left alone")
+			}
+		})
+	}
+}
+
+func TestResetOfFreePort(t *testing.T) {
+	for output, cleared := range map[string]bool{"": true, "1\n": false} {
+		t.Run(fmt.Sprintf("lsof prints %q", output), func(t *testing.T) {
+			dir, _, running := setupServiceRecord(t, "unverified", "")
+			standInLsof(t, output)
+			_, stderr, code := runPortree(t, dir, "reset")
+			if (code == 0) != cleared {
+				t.Errorf("exit %d, stderr: %s", code, stderr)
+			}
+			if got := recordedPID(t, dir, "") == 0; got != cleared {
+				t.Errorf("record cleared: %v, want %v", got, cleared)
+			}
+			if !running() {
+				t.Error("the process was ended")
+			}
+		})
 	}
 }
 
