@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/fairy-pitta/portree/internal/config"
 	"github.com/fairy-pitta/portree/internal/git"
@@ -193,24 +194,16 @@ func checkStaleState(root string) checkResult {
 		}
 	}
 
+	var details []string
 	if len(staleDetails) > 0 {
-		return checkResult{
-			name:   "state file healthy",
-			ok:     false,
-			detail: fmt.Sprintf("%d stale: %v (run 'portree down --prune' to clear)", len(staleDetails), staleDetails),
-		}
+		sort.Strings(staleDetails)
+		details = append(details, fmt.Sprintf("%d stale: %v (run 'portree down --prune' to clear)", len(staleDetails), staleDetails))
 	}
-
 	if len(unverified) > 0 {
 		sort.Strings(unverified)
-		return checkResult{
-			name:   "state file healthy",
-			ok:     true,
-			detail: fmt.Sprintf("%d unverified: %v ('portree down' says what to do)", len(unverified), unverified),
-		}
+		details = append(details, fmt.Sprintf("%d unverified: %v ('portree down' says what to do)", len(unverified), unverified))
 	}
-
-	return checkResult{name: "state file healthy", ok: true}
+	return checkResult{name: "state file healthy", ok: len(staleDetails) == 0, detail: strings.Join(details, "; ")}
 }
 
 func checkStaleWorktrees(root, cwd string) checkResult {

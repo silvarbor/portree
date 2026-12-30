@@ -35,3 +35,11 @@ Tradeoffs and platform compatibility need analysis. Defer until `portree reset -
 **Workaround:** run `portree down` before committing in a detached worktree or removing a worktree.
 
 **Fix sketch:** stop the live process before deleting its entry, or keep the entry and warn. Update the prune assertions in `spx/49-controls.enabler/controls.md` to match.
+
+## `portree down` ignores a service that is no longer configured
+
+`StopServices` in `internal/process/manager.go` goes through the services of the current configuration. When a service was taken out of `.portree.toml` or renamed while it ran, `portree down` neither stops it nor clears its record.
+
+**Workaround:** run `portree down` before the change of the configuration.
+
+**Fix sketch:** go through the recorded services of the worktree as well.

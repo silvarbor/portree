@@ -248,6 +248,34 @@ func TestDownNamesWaysOutForUnverifiedService(t *testing.T) {
 	})
 }
 
+// The message must not say that no listener was found when nothing could look.
+func TestDownNamesMissingLsof(t *testing.T) {
+	dir, pid, running := setupServiceRecord(t, "by port", "")
+	tools := t.TempDir()
+	for _, name := range []string{"git", "sh"} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(path, filepath.Join(tools, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", tools)
+
+	_, stderr, code := runPortree(t, dir, "down")
+	if code == 0 {
+		t.Error("exit 0, want an error")
+	}
+	wantOutput(t, stderr, "`lsof`", "did not run", "Install `lsof`")
+	if strings.Contains(stderr, "was found listening") {
+		t.Errorf("stderr %q says that something looked for a listener", stderr)
+	}
+	if !running() || recordedPID(t, dir, "") != pid {
+		t.Error("the process or its record was not left alone")
+	}
+}
+
 func TestTwoDownAtTheSameTime(t *testing.T) {
 	dir, _, running := setupServiceRecord(t, "verified", "")
 	var wg sync.WaitGroup
@@ -271,6 +299,9 @@ func TestDownWithoutRunningService(t *testing.T) {
 		t.Errorf("exit %d, want 0", code)
 	}
 	wantOutput(t, stderr, "No services were running.")
+	if strings.Contains(stderr, "service stopped") {
+		t.Errorf("stderr %q counts a service as stopped", stderr)
+	}
 }
 
 func TestUpComparesServiceRecord(t *testing.T) {
@@ -434,6 +465,25 @@ func TestPruneAndDoctorCompareServiceRecord(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDoctorNamesUnverifiedNextToStaleRecord(t *testing.T) {
+	dir, _, _ := setupServiceRecord(t, "stale", "")
+	other, _ := startProcess(t, "idle")
+	store, err := state.NewFileStore(filepath.Join(dir, ".portree"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.SetServiceState(st, "feature", "web", state.RunningServiceState(19951, other))
+	if err := store.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, _ := runPortree(t, dir, "doctor")
+	wantOutput(t, stdout+stderr, "1 stale", "1 unverified", fmt.Sprintf("feature/web (PID %d)", other))
 }
 
 // A service of another worktree decides whether the proxy is still used.

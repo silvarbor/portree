@@ -127,14 +127,14 @@ func (m *Manager) StartServices(tree *git.Worktree, serviceFilter string) []Serv
 				// A second `portree up` from another worktree must not respawn a
 				// service that's already alive — doing so would overwrite state with
 				// a new wrapper PID and leave the original process orphaned.
-				switch IdentifyService(ss) {
+				switch identity, reason := identifyService(ss); identity {
 				case ServiceRunning:
 					result.PID = ss.PID
 					result.AlreadyRunning = true
 					return nil
 				case ServiceUnverified:
 					// The service may still run, so a second one must not start.
-					return unverifiedServiceError(ss)
+					return reason
 				}
 				if ss.Status == state.StatusRunning {
 					state.SetServiceState(st, tree.Branch, svcName, state.StoppedServiceState(ss.Port))
@@ -153,7 +153,7 @@ func (m *Manager) StartServices(tree *git.Worktree, serviceFilter string) []Serv
 			m.setRunner(tree.Branch+":"+svcName, runner)
 
 			record := state.RunningServiceState(p, pid)
-			start, err := StartTime(pid)
+			start, err := readStartTime(pid)
 			if err != nil && !errors.Is(err, ErrNoProcess) {
 				logging.Warn("the record of %s/%s holds no start time: %v", tree.Branch, svcName, err)
 			}
@@ -224,7 +224,10 @@ func (m *Manager) StopServices(tree *git.Worktree, serviceFilter string) []Servi
 		// A service that this process started needs no comparison.
 		if runner, ok := m.getRunner(key); ok {
 			result.Stopped = runner.IsRunning()
-			result.Err = runner.Stop()
+			if err := runner.Stop(); err != nil {
+				// The comparison below finds the process if it still runs.
+				logging.Warn("stopping %s/%s: %v", tree.Branch, svcName, err)
+			}
 			m.deleteRunner(key)
 		}
 
@@ -240,7 +243,7 @@ func (m *Manager) StopServices(tree *git.Worktree, serviceFilter string) []Servi
 			if ss == nil {
 				ss = state.StoppedServiceState(0)
 			}
-			switch IdentifyService(ss) {
+			switch identity, reason := identifyService(ss); identity {
 			case ServiceRunning:
 				result.PID = ss.PID
 				if err := StopPID(ss.PID); err != nil {
@@ -252,12 +255,11 @@ func (m *Manager) StopServices(tree *git.Worktree, serviceFilter string) []Servi
 				result.Stale = true
 			case ServiceUnverified:
 				result.PID = ss.PID
-				result.Err = unverifiedServiceError(ss)
-				return nil
+				return reason
 			}
 			state.SetServiceState(st, tree.Branch, svcName, state.StoppedServiceState(ss.Port))
 			return m.store.Save(st)
-		}); err != nil && result.Err == nil {
+		}); err != nil {
 			result.Err = err
 		}
 
