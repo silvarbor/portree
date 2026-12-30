@@ -194,3 +194,31 @@ func renderHelp(keys KeyMap, width int) string {
 
 	return strings.Join(lines, "\n")
 }
+
+// wrapWords breaks the text between words so that no line is wider than width. Only
+// a word that is wider itself is broken inside. The wrapping of lipgloss also breaks
+// after a hyphen, which would tear a command such as `kill -- -123` apart.
+func wrapWords(text string, width int) string {
+	var lines []string
+	for _, paragraph := range strings.Split(text, "\n") {
+		line := ""
+		for _, word := range strings.Fields(paragraph) {
+			if line != "" && lipgloss.Width(line)+1+lipgloss.Width(word) > width {
+				lines = append(lines, line)
+				line = ""
+			}
+			if line != "" {
+				line += " "
+			}
+			for _, char := range word {
+				if lipgloss.Width(line)+lipgloss.Width(string(char)) > width {
+					lines = append(lines, line)
+					line = ""
+				}
+				line += string(char)
+			}
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
+}

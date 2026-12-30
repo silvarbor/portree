@@ -2,7 +2,10 @@ package tui
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -13,6 +16,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/fairy-pitta/portree/internal/config"
 	"github.com/fairy-pitta/portree/internal/git"
@@ -138,6 +142,22 @@ func pressKey(t *testing.T, m *Model, key rune) ActionResultMsg {
 	return result
 }
 
+// wantWholeMessage checks that each word of the message stands in the dashboard and
+// that no line is wider than the terminal, which would cut it off.
+func wantWholeMessage(t *testing.T, m *Model, message string) {
+	t.Helper()
+	view := m.View()
+	for _, line := range strings.Split(view, "\n") {
+		if width := lipgloss.Width(line); width > m.width {
+			t.Errorf("a line is %d columns wide in a terminal of %d: %q", width, m.width, line)
+		}
+	}
+	shown := strings.Join(strings.Fields(strings.ReplaceAll(view, "│", " ")), " ")
+	if want := strings.Join(strings.Fields(message), " "); !strings.Contains(shown, want) {
+		t.Errorf("the dashboard does not show the whole message %q:\n%s", want, view)
+	}
+}
+
 func recordedService(t *testing.T, m *Model) *state.ServiceState {
 	t.Helper()
 	st, err := m.store.Load()
@@ -161,6 +181,8 @@ func TestServiceKeysLeaveUnverifiedProcessAlone(t *testing.T) {
 			if !result.IsError || !strings.Contains(result.Message, "cannot tell whether") {
 				t.Errorf("result = %+v, want an error that says that the service is unverified", result)
 			}
+			m.Update(result)
+			wantWholeMessage(t, m, result.Message)
 			if !running() {
 				t.Error("the process was ended")
 			}
@@ -235,5 +257,61 @@ func TestLogToFile(t *testing.T) {
 	}
 	if previous := logging.SetOutput(os.Stderr); previous != os.Stderr {
 		t.Error("restore did not bring back the previous destination")
+	}
+}
+
+// logThenQuit stands for the keyboard. It logs a message while the dashboard reads
+// from it, and then presses q.
+type logThenQuit struct{ logged bool }
+
+func (k *logThenQuit) Read(p []byte) (int, error) {
+	if k.logged {
+		return 0, io.EOF
+	}
+	k.logged = true
+	logging.Warn("logged while the dashboard runs")
+	return copy(p, "q"), nil
+}
+
+func TestRunSendsMessagesToDashboardLog(t *testing.T) {
+	root := t.TempDir()
+	cfg := &config.Config{Services: map[string]config.ServiceConfig{"web": {
+		Command: "sleep 60", PortRange: config.PortRange{Min: 19800, Max: 19899}, ProxyPort: 19000,
+	}}}
+	var terminal bytes.Buffer
+	previous := logging.SetOutput(&terminal)
+	t.Cleanup(func() { logging.SetOutput(previous) })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := Run(cfg, root, tea.WithContext(ctx), tea.WithInput(&logThenQuit{}), tea.WithOutput(io.Discard)); err != nil {
+		t.Fatal(err)
+	}
+
+	content, err := os.ReadFile(filepath.Join(root, ".portree", "logs", "dashboard.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(content), "logged while the dashboard runs") {
+		t.Errorf("dashboard.log holds %q", content)
+	}
+	if strings.Contains(terminal.String(), "logged while") {
+		t.Errorf("the terminal received %q", terminal.String())
+	}
+	if now := logging.SetOutput(&terminal); now != &terminal {
+		t.Error("messages do not go to the terminal again after the dashboard has ended")
+	}
+}
+
+func TestWrapWords(t *testing.T) {
+	for _, tc := range []struct{ text, want string }{
+		{"short", "short"},
+		{"end it with kill -- -123", "end it\nwith kill\n-- -123"},
+		{"/a/very/long/path", "/a/very/lo\nng/path"},
+		{"two\nlines", "two\nlines"},
+	} {
+		if got := wrapWords(tc.text, 10); got != tc.want {
+			t.Errorf("wrapWords(%q, 10) = %q, want %q", tc.text, got, tc.want)
+		}
 	}
 }

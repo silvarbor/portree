@@ -84,16 +84,11 @@ func TestStartServicesWhenSystemReturnsNoStartTime(t *testing.T) {
 	}
 }
 
-// endedRunner returns the runner of a service that has ended, and the PID of
-// another process, which the runner takes for its own. The process leads a group of
-// its own, so a signal to that group reaches no other process.
-func endedRunner(t *testing.T, r *Runner) (pid int, running func() bool) {
+// startOther starts a process that is no service. It leads a group of its own, so a
+// signal to that group reaches no other process. The returned function reports
+// whether it still runs.
+func startOther(t *testing.T) (pid int, running func() bool) {
 	t.Helper()
-	select {
-	case <-r.Done():
-	case <-time.After(10 * time.Second):
-		t.Fatal("the service did not end")
-	}
 	other := exec.Command("sleep", "60")
 	other.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := other.Start(); err != nil {
@@ -108,7 +103,6 @@ func endedRunner(t *testing.T, r *Runner) (pid int, running func() bool) {
 		_ = syscall.Kill(-other.Process.Pid, syscall.SIGKILL)
 		<-ended
 	})
-	r.cmd.Process = &os.Process{Pid: other.Process.Pid}
 	return other.Process.Pid, func() bool {
 		select {
 		case <-ended:
@@ -117,6 +111,45 @@ func endedRunner(t *testing.T, r *Runner) (pid int, running func() bool) {
 			return true
 		}
 	}
+}
+
+// endedRunner waits for the service of the runner to end and returns another process,
+// which the runner then takes for its own.
+func endedRunner(t *testing.T, r *Runner) (pid int, running func() bool) {
+	t.Helper()
+	select {
+	case <-r.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the service did not end")
+	}
+	pid, running = startOther(t)
+	r.cmd.Process = &os.Process{Pid: pid}
+	return pid, running
+}
+
+func saveRecord(t *testing.T, store *state.FileStore, record *state.ServiceState) {
+	t.Helper()
+	st, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.SetServiceState(st, "main", "web", record)
+	if err := store.Save(st); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func loadRecord(t *testing.T, store *state.FileStore) *state.ServiceState {
+	t.Helper()
+	st, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := state.GetServiceState(st, "main", "web")
+	if record == nil {
+		t.Fatal("no service record")
+	}
+	return record
 }
 
 func TestRunnerLeavesProcessWithReusedPIDAlone(t *testing.T) {
@@ -156,14 +189,7 @@ func TestStopServicesLeavesProcessWithReusedPIDAlone(t *testing.T) {
 	mgr.setRunner("main:web", r)
 	record := state.RunningServiceState(19100, pid)
 	record.ProcessStart = "start time of the service that has ended"
-	st, err := store.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	state.SetServiceState(st, "main", "web", record)
-	if err := store.Save(st); err != nil {
-		t.Fatal(err)
-	}
+	saveRecord(t, store, record)
 
 	results := mgr.StopServices(tree, "web")
 	if len(results) != 1 {
@@ -175,10 +201,7 @@ func TestStopServicesLeavesProcessWithReusedPIDAlone(t *testing.T) {
 	if !running() {
 		t.Error("StopServices ended another process")
 	}
-	if st, err = store.Load(); err != nil {
-		t.Fatal(err)
-	}
-	if got := state.GetServiceState(st, "main", "web"); got.Status != state.StatusStopped {
+	if got := loadRecord(t, store); got.Status != state.StatusStopped {
 		t.Errorf("record = %+v, want it cleared", got)
 	}
 }

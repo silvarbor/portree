@@ -3,9 +3,7 @@ package process
 import (
 	"errors"
 	"fmt"
-	"os/exec"
 	"strconv"
-	"strings"
 	"syscall"
 
 	"github.com/fairy-pitta/portree/internal/state"
@@ -69,6 +67,7 @@ var (
 	errNoGroup       = errors.New("its record holds no start time, and it leads no process group, as a service does")
 	errNoListener    = errors.New("its record holds no start time, and no process of its group was found listening on its port")
 	errNoLsof        = errors.New("its record holds no start time, and `lsof`, which shows whether it listens on its port, did not run")
+	errLsofOutput    = errors.New("its record holds no start time, and the output of `lsof` does not show which process listens on its port")
 )
 
 // groupListensOn returns nil when a process of the group that pid leads listens on
@@ -78,29 +77,34 @@ func groupListensOn(pid, port int) error {
 	if pgid, err := syscall.Getpgid(pid); err != nil || pgid != pid {
 		return errNoGroup
 	}
-	out, err := exec.Command("lsof", "-nP", "-a", "-g", strconv.Itoa(pid),
-		"-iTCP:"+strconv.Itoa(port), "-sTCP:LISTEN", "-t").Output()
-	var exit *exec.ExitError
-	if err != nil && !errors.As(err, &exit) {
+	listeners, err := askLsof(port, "-a", "-g", strconv.Itoa(pid))
+	switch {
+	case errors.Is(err, ErrNoLsof):
 		return errNoLsof
+	case err != nil:
+		return errLsofOutput
 	}
-	// lsof exits non-zero when nothing matches.
-	if strings.TrimSpace(string(out)) == "" {
-		return errNoListener
+	for _, listener := range listeners {
+		if listener.Group == pid {
+			return nil
+		}
 	}
-	return nil
+	return errNoListener
 }
 
 // unverifiedServiceError says why the process of the record is left alone, and
 // what the user can do.
 func unverifiedServiceError(record *state.ServiceState, reason error) error {
-	reset := fmt.Sprintf("run `portree reset` in that worktree, which clears the record and ends any process that listens on port %d", record.Port)
+	const reset = "run `portree reset` in that worktree. It acts on all services of the worktree: it ends every process " +
+		"that listens on one of their ports, with its process group, and clears all their records, so a service that runs without listening on its port runs on without a record"
 	hint := fmt.Sprintf("If it is the service, end it with `kill -- -%d`. If it is not, %s", record.PID, reset)
 	switch {
 	case errors.Is(reason, errNoGroup):
 		hint = "To go on, " + reset
 	case errors.Is(reason, errNoLsof):
 		hint = "Install `lsof` and try again"
+	case errors.Is(reason, errLsofOutput):
+		hint = fmt.Sprintf("Install an `lsof` that supports the option -F and try again, or, if the process is the service, end it with `kill -- -%d`", record.PID)
 	}
 	return fmt.Errorf("cannot tell whether process %d is this service, because %w; the process and its record were left alone. %s",
 		record.PID, reason, hint)

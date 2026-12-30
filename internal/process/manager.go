@@ -222,11 +222,11 @@ func (m *Manager) StopServices(tree *git.Worktree, serviceFilter string) []Servi
 		result := ServiceResult{Branch: tree.Branch, Service: svcName}
 
 		// The runner knows whether the service that this process started still runs.
+		var stopErr error
 		if runner, ok := m.getRunner(key); ok {
 			result.Stopped = runner.IsRunning()
-			if err := runner.Stop(); err != nil {
-				// The comparison below finds the process if it still runs.
-				logging.Warn("stopping %s/%s: %v", tree.Branch, svcName, err)
+			if stopErr = runner.Stop(); stopErr != nil {
+				logging.Warn("stopping %s/%s: %v", tree.Branch, svcName, stopErr)
 			}
 			m.deleteRunner(key)
 		}
@@ -244,6 +244,10 @@ func (m *Manager) StopServices(tree *git.Worktree, serviceFilter string) []Servi
 				ss = state.StoppedServiceState(0)
 			}
 			switch identity, reason := identifyService(ss); identity {
+			case ServiceNotRunning:
+				if stopErr != nil {
+					return stopErr // a child of the service still runs
+				}
 			case ServiceRunning:
 				result.PID = ss.PID
 				if err := StopPID(ss.PID); err != nil {

@@ -23,7 +23,15 @@ import (
 // signal to it or to its group can reach no other process.
 const testProcessEnv = "PORTREE_TEST_PROCESS"
 
+// lsofOutputEnv makes this test binary print the text and end, as an lsof that
+// ignores its arguments.
+const lsofOutputEnv = "PORTREE_TEST_LSOF_OUTPUT"
+
 func init() {
+	if output, ok := os.LookupEnv(lsofOutputEnv); ok {
+		fmt.Print(output)
+		os.Exit(0)
+	}
 	role, ok := os.LookupEnv(testProcessEnv)
 	if !ok {
 		return
@@ -246,6 +254,69 @@ func TestDownNamesWaysOutForUnverifiedService(t *testing.T) {
 			t.Errorf("the record still names process %d", pid)
 		}
 	})
+}
+
+// `portree reset` acts on every service of the worktree, so the message has to say
+// what happens to the healthy ones.
+func TestAdviceForUnverifiedServiceNextToHealthyOne(t *testing.T) {
+	dir := setupTestRepo(t)
+	config := "[services.api]\ncommand = \"sleep 100\"\nport_range = { min = 19950, max = 19950 }\nproxy_port = 19000\n\n" +
+		"[services.worker]\ncommand = \"sleep 100\"\nport_range = { min = 19951, max = 19951 }\nproxy_port = 19001\n"
+	if err := os.WriteFile(filepath.Join(dir, ".portree.toml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	api, apiRuns := startProcess(t, "listen=127.0.0.1:19950")
+	worker, workerRuns := startProcess(t, "idle")
+	start, err := process.StartTime(api)
+	if err != nil {
+		t.Fatal(err)
+	}
+	healthy := state.RunningServiceState(19950, api)
+	healthy.ProcessStart = start
+	branch := currentBranch(t, dir)
+	store, err := state.NewFileStore(filepath.Join(dir, ".portree"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(&state.State{
+		Services: map[string]map[string]*state.ServiceState{branch: {
+			"api": healthy, "worker": state.RunningServiceState(19951, worker),
+		}},
+		PortAssignments: map[string]int{state.PortKey(branch, "api"): 19950, state.PortKey(branch, "worker"): 19951},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, stderr, code := runPortree(t, dir, "down", "--service", "worker")
+	if code == 0 {
+		t.Error("down --service worker: exit 0, want an error")
+	}
+	wantOutput(t, stderr, fmt.Sprintf("`kill -- -%d`", worker), "`portree reset`", "all services of the worktree",
+		"ends every process that listens on one of their ports", "clears all their records", "runs on without a record")
+	if !apiRuns() || !workerRuns() {
+		t.Fatal("down --service worker ended a process")
+	}
+	stdout, stderr, _ := runPortree(t, dir, "doctor")
+	wantOutput(t, stdout+stderr, "portree down --service <name>")
+
+	if _, stderr, code := runPortree(t, dir, "reset"); code != 0 {
+		t.Fatalf("reset: exit %d, stderr: %s", code, stderr)
+	}
+	if apiRuns() {
+		t.Error("the message says that reset ends the listener of the other service, but it runs")
+	}
+	if !workerRuns() {
+		t.Error("the message says that a service that does not listen runs on, but it ended")
+	}
+	st, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, record := range st.Services[branch] {
+		if record.Status != state.StatusStopped {
+			t.Errorf("the record of %s was not cleared: %+v", name, record)
+		}
+	}
 }
 
 // The message must not say that no listener was found when nothing could look.
@@ -502,6 +573,79 @@ func TestReleaseProxyComparesServiceRecord(t *testing.T) {
 			}
 			if !running() {
 				t.Error("the process of another worktree was ended")
+			}
+		})
+	}
+}
+
+func standInLsof(t *testing.T, output string) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := t.TempDir()
+	if err := os.Symlink(self, filepath.Join(tools, "lsof")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv(lsofOutputEnv, output)
+	// The race detector lets each process sleep for a second at its end.
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
+}
+
+func TestLsofThatShowsNoListener(t *testing.T) {
+	for name, output := range map[string]string{
+		"PIDs alone":     "%[1]d\n",
+		"another format": "%[1]d\t/bin/service\tsocket:[19950]\n",
+		"nothing":        "",
+	} {
+		for _, args := range [][]string{{"down"}, {"reset"}, {"reset", "--proxy-port"}} {
+			t.Run(name+"/"+strings.Join(args, " "), func(t *testing.T) {
+				// The service listens on its port, and another process on the proxy port.
+				dir, pid, running := setupServiceRecord(t, "by port", "")
+				other, otherRuns := startProcess(t, "listen=127.0.0.1:19000")
+				text := output
+				if text != "" {
+					text = fmt.Sprintf(output, pid) + fmt.Sprintf(output, other)
+				}
+				standInLsof(t, text)
+
+				_, stderr, code := runPortree(t, dir, args...)
+				if code == 0 {
+					t.Errorf("exit 0, want an error; stderr: %s", stderr)
+				}
+				if args[0] == "reset" {
+					wantOutput(t, stderr, "`lsof`", "no process was signaled")
+				} else if text != "" {
+					wantOutput(t, stderr, "the output of `lsof` does not show")
+				}
+				if len(args) == 2 {
+					wantOutput(t, stderr, "resetting proxy port 19000")
+				}
+				if !running() || !otherRuns() {
+					t.Error("a process was ended")
+				}
+				if recordedPID(t, dir, "") != pid {
+					t.Error("the record was not kept")
+				}
+			})
+		}
+	}
+}
+
+func TestResetEndsListenerAndClearsRecord(t *testing.T) {
+	for kind, ends := range map[string]bool{"by port": true, "unverified": false} {
+		t.Run(kind, func(t *testing.T) {
+			dir, _, running := setupServiceRecord(t, kind, "")
+			if _, stderr, code := runPortree(t, dir, "reset"); code != 0 {
+				t.Errorf("exit %d, stderr: %s", code, stderr)
+			}
+			if running() == ends {
+				t.Errorf("the process was ended: %v, want %v", !ends, ends)
+			}
+			if pid := recordedPID(t, dir, ""); pid != 0 {
+				t.Errorf("the record still names process %d", pid)
 			}
 		})
 	}

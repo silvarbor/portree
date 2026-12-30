@@ -201,7 +201,7 @@ func checkStaleState(root string) checkResult {
 	}
 	if len(unverified) > 0 {
 		sort.Strings(unverified)
-		details = append(details, fmt.Sprintf("%d unverified: %v ('portree down' says what to do)", len(unverified), unverified))
+		details = append(details, fmt.Sprintf("%d unverified: %v ('portree down --service <name>' in its worktree says what to do)", len(unverified), unverified))
 	}
 	return checkResult{name: "state file healthy", ok: len(staleDetails) == 0, detail: strings.Join(details, "; ")}
 }

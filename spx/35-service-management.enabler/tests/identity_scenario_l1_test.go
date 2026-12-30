@@ -7,6 +7,8 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -30,6 +32,12 @@ func init() {
 	kind, addr, _ := strings.Cut(role, "=")
 	switch kind {
 	case "idle":
+	case "ignore-term":
+		// Here addr is the file that receives the PID.
+		signal.Ignore(syscall.SIGTERM)
+		if err := os.WriteFile(addr, []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
+			os.Exit(1)
+		}
 	case "listen":
 		if _, err := net.Listen("tcp", addr); err != nil {
 			fmt.Println(err)

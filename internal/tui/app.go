@@ -159,7 +159,9 @@ func (m *Model) View() string {
 	content := fmt.Sprintf("%s\n\n%s\n%s\n%s", title, table, proxyLine, help)
 
 	if m.statusMsg != "" {
-		content += "\n\n" + m.statusMsg
+		// A long message, such as the reason and the way out for an unverified
+		// service, would otherwise be cut off at the edge of the terminal.
+		content += "\n\n" + wrapWords(m.statusMsg, tableWidth-borderStyle.GetHorizontalFrameSize())
 	}
 
 	return borderStyle.Render(content) + "\n"
@@ -472,8 +474,9 @@ func logToFile(stateDir string) (restore func(), err error) {
 	}, nil
 }
 
-// Run launches the Bubble Tea program.
-func Run(cfg *config.Config, commonRoot string) error {
+// Run launches the Bubble Tea program. The options are added to those of the
+// dashboard.
+func Run(cfg *config.Config, commonRoot string, options ...tea.ProgramOption) error {
 	model, err := NewModel(cfg, commonRoot)
 	if err != nil {
 		return err
@@ -485,7 +488,7 @@ func Run(cfg *config.Config, commonRoot string) error {
 	}
 	defer restore()
 
-	p := tea.NewProgram(model, tea.WithAltScreen())
+	p := tea.NewProgram(model, append([]tea.ProgramOption{tea.WithAltScreen()}, options...)...)
 	_, err = p.Run()
 	return err
 }
