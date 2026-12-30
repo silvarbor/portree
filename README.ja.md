@@ -437,8 +437,8 @@ portree completion powershell > portree.ps1
 
 - `portree doctor` を実行して state ファイル内の古い PID を検出してください。出力には `portree down --prune` という解決コマンドが提示されます。
 - `portree down --prune` は stale エントリ(状態は `running` だが、プロセスが終了済み、または起動時刻から PID が別のプロセスのものと分かる)と孤立した worktree エントリを除去します。動作中のプロセスにはシグナルを送らないため、他の worktree への影響はありません。`--all` と組み合わせれば、同じ呼び出しで全 worktree のサービスも停止できます。
-- 記録された PID のプロセスがそのサービスかどうかを portree が判断できない場合、サービスは `unverified` と表示されます。`up`、`down`、`down --prune` はそのプロセスと記録に触れません。ただし、worktree がすでに存在しない場合、`down --prune` は記録を削除します(プロセスにはシグナルを送りません)。理由と対処方法は `portree down` が表示します。
-- `portree reset` はより強力な手段で、現在の worktree の割り当てポートを保持しているプロセスを状態に関わらず強制終了します。
+- 記録された PID のプロセスがそのサービスかどうかを portree が判断できない場合、サービスは `unverified` と表示されます。`up`、`down`、`down --prune` はそのプロセスと記録に触れません。ただし、worktree がすでに存在しない場合、`down --prune` は記録を削除します(プロセスにはシグナルを送りません)。理由と対処方法は `portree down --service <name>` が表示します(他のサービスには影響しません)。
+- `portree reset` はより強力な手段で、現在の worktree の割り当てポートを保持しているプロセスを状態に関わらず強制終了します。さらに、その worktree の全サービスの記録を消去します。ポートをリッスンせずに動作しているサービスは、記録がないまま動き続けます。ポートを保持しているプロセスを `lsof` で特定できない場合、`reset` はそのポートと記録に触れず、0 以外の終了コードで終了します。
 
 ### プロキシが正しくルーティングしない
 

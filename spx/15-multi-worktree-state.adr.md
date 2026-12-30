@@ -28,7 +28,7 @@ Three sub-rules follow from one principle: multi-worktree concurrency requires a
 
 2. **`--all --prune` composes stop and prune.** `--prune` enhances `down` rather than replacing it. The composition `down --all --prune` runs both effects: stop services for every non-bare worktree, then remove state entries whose branches are absent from `git worktree list`. Short-circuiting on `--prune` makes the composition silently lossy and surprises the caller.
 
-3. **Process-group termination handles child cleanup.** Service processes start with `Setpgid: true`, making each `sh -c` invocation a process-group leader. `Kill(-pgid, SIGTERM)` followed by `Kill(-pgid, SIGKILL)` after the timeout terminates the wrapper shell and every direct child. Services that re-detach by setting their own pgid are out of scope — that rare case falls to consumers.
+3. **Process-group termination handles child cleanup.** Service processes start with `Setpgid: true`, making each `sh -c` invocation a process-group leader. `Kill(-pgid, SIGTERM)` followed by `Kill(-pgid, SIGKILL)` to what still runs after the timeout terminates the wrapper shell and every direct child. Services that re-detach by setting their own pgid are out of scope — that rare case falls to consumers.
 
 **Alternatives rejected:**
 
@@ -55,8 +55,8 @@ Every command's state I/O and config loading construct paths through `git.MainWo
 - Every command resolves the state directory as `filepath.Join(git.MainWorktreeRoot(cwd), ".portree")` ([test](49-controls.enabler/tests/controls_multiworktree_l2_test.go))
 - Every command loads config from `filepath.Join(git.MainWorktreeRoot(cwd), ".portree.toml")` ([test](49-controls.enabler/tests/controls_multiworktree_l2_test.go))
 - `portree down --all --prune` runs the stop loop for every non-bare worktree before pruning orphaned state entries ([test](49-controls.enabler/tests/controls_multiworktree_l2_test.go))
-- Service processes start with `Setpgid: true` and stop via `Kill(-pgid, SIGTERM)` followed by `Kill(-pgid, SIGKILL)` after the configured timeout ([test](35-service-management.enabler/tests/lifecycle_compliance_l2_test.go))
-- `portree up` is idempotent: a service whose state record holds a live PID is not respawned, and its PID remains in state ([test](49-controls.enabler/tests/controls_multiworktree_l2_test.go))
+- Service processes start with `Setpgid: true` and stop via `Kill(-pgid, SIGTERM)` followed by `Kill(-pgid, SIGKILL)` when a process of the group still runs after the timeout ([test](35-service-management.enabler/tests/lifecycle_compliance_l2_test.go))
+- `portree up` starts no second copy of a live service. As [Service records](35-service-management.enabler/service-management.md#service-records) defines the outcomes, a running service and an unverified service are not respawned and their PIDs remain in state, and the record of another process is replaced ([test](49-controls.enabler/tests/controls_multiworktree_l2_test.go), [test](49-controls.enabler/tests/servicerecord_scenario_l2_test.go))
 
 ### NEVER
 

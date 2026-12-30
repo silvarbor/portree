@@ -17,3 +17,11 @@
 `terminatePID` in `cmd/reset.go` signals the process group of each process that listens on the port. The help text speaks of the process alone. When the listener belongs to a larger group, such as the job of a shell script, the other processes of that group end too.
 
 **Fix sketch:** signal the listener alone unless its group is the one of the recorded service, or say so in the help text.
+
+## `portree reset` cannot be limited to one service
+
+`portree reset` acts on all services of the worktree. A user who follows the advice for one unverified service also ends the healthy services that listen on their ports, and the services that do not listen lose their records.
+
+**Workaround:** end the process of the service with the `kill` command that `portree down` prints, when it is the service.
+
+**Fix sketch:** add `--service`, as `up` and `down` have it, and name it in the advice.

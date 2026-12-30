@@ -22,10 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `portree down` and the dashboard no longer take whatever process has the recorded PID for the service. After a restart of the computer it can be another one. The record of a service now holds the start time of its process, and `up`, `down`, `status`, `ls`, `doctor` and the dashboard compare it. `up` and `down` clear the record of another process, and that process gets no signal. A record of an older version holds no start time. Its process counts as the service when it leads a process group and `lsof` finds a process of that group listening on the recorded port. When nothing shows whether the process is the service, the service is `unverified`: `up`, `down` and the dashboard leave the process and its record alone, and `down` says what to do
+- `portree down` and the dashboard no longer take whatever process has the recorded PID for the service. After a restart of the computer it can be another one. The record of a service now holds the start time of its process, and `up`, `down`, `status`, `ls`, `doctor` and the dashboard compare it. `up` and `down` clear the record of another process, and that process gets no signal. A record of an older version holds no start time. Its process counts as the service when it leads a process group and the output of `lsof` shows a process of that group listening on the recorded port. When nothing shows whether the process is the service, the service is `unverified`: `up`, `down` and the dashboard leave the process and its record alone, and `down --service <name>` says what to do
 - The dashboard no longer signals another process that received the PID of a service that the dashboard started and that has ended
 - `up` and `down` exit non-zero when a service could not be started or stopped
 - `down` counts only the services it stopped
+- `down` and the dashboard also end a child of a service that ignores SIGTERM and outlives the service
+- `portree reset` signals only a process that the output of `lsof` itself shows listening on the port. Before, it took every number in the output for such a process. When the output does not show the listener, `reset` signals nothing, keeps the record and exits non-zero
+- The dashboard shows long messages whole
 - Messages no longer write over the dashboard. They go to `.portree/logs/dashboard.log`
 - Process lifecycle race: `done` channel now initialized before `cmd.Start()`
 - Double `cmd.Wait()` crash replaced with single-goroutine done channel
