@@ -122,8 +122,9 @@ var downCmd = &cobra.Command{
 }
 
 // pruneOrphanedState removes state entries for branches whose worktrees no
-// longer exist and reaps stale entries whose recorded process has ended or is not
-// the service. Entries that cannot be verified are kept and named.
+// longer exist, whatever their processes are. For the other worktrees it reaps stale
+// entries whose recorded process has ended or is not the service, and it keeps and
+// names entries that cannot be verified.
 // Both kinds are non-destructive — no live processes are signaled.
 func pruneOrphanedState(store *state.FileStore, cwd string) error {
 	trees, err := git.ListWorktrees(cwd)
