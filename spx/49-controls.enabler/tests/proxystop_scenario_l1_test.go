@@ -34,7 +34,7 @@ func TestProxyStopReportsProcessThatIgnoresSIGTERM(t *testing.T) {
 		t.Fatalf("waiting for the process: %v", err)
 	}
 
-	err = proxy.StopAndWait(pid, 200*time.Millisecond)
+	err = proxy.StopAndWait(syscall.Kill, pid, 200*time.Millisecond)
 	if err == nil {
 		t.Fatal("StopAndWait returned no error for a process that ignores SIGTERM")
 	}

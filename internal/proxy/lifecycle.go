@@ -160,11 +160,19 @@ func StopTimeout(listeners int) time.Duration {
 	return time.Duration(listeners+1) * shutdownTimeout
 }
 
-// StopAndWait sends SIGTERM to the proxy process and returns once it has ended.
-// A process that still runs after the timeout is left running and reported as
-// an error.
-func StopAndWait(pid int, timeout time.Duration) error {
-	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
+// ErrNotProxy reports that the recorded PID belongs to a process this user may
+// not signal. The proxy runs as this user, so that process is not the proxy.
+var ErrNotProxy = errors.New("not the proxy")
+
+// StopAndWait sends SIGTERM to the proxy process through signal, which is
+// syscall.Kill outside tests, and returns once the process has ended. A process
+// that still runs after the timeout is left running and reported as an error.
+func StopAndWait(signal func(int, syscall.Signal) error, pid int, timeout time.Duration) error {
+	err := signal(pid, syscall.SIGTERM)
+	if errors.Is(err, syscall.EPERM) {
+		return fmt.Errorf("process %d: %w", pid, ErrNotProxy)
+	}
+	if err != nil && !errors.Is(err, syscall.ESRCH) {
 		return fmt.Errorf("sending SIGTERM to proxy process %d: %w", pid, err)
 	}
 	deadline := time.Now().Add(timeout)

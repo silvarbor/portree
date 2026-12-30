@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -144,6 +145,9 @@ Use --https to enable HTTPS with auto-generated certificates, or
 	},
 }
 
+// signalProxy sends a signal to the proxy process. Tests replace it.
+var signalProxy = syscall.Kill
+
 var proxyStopCmd = &cobra.Command{
 	Use:   "stop",
 	Short: "Stop the reverse proxy",
@@ -170,8 +174,12 @@ not end in time, the command reports it, leaves it running, and fails.`,
 
 		if st.Proxy.PID > 0 && st.Proxy.Status == state.StatusRunning {
 			proxyPID := st.Proxy.PID
-			if err := proxy.StopAndWait(proxyPID, proxy.StopTimeout(len(cfg.Services))); err != nil {
-				return err
+			stopErr := proxy.StopAndWait(signalProxy, proxyPID, proxy.StopTimeout(len(cfg.Services)))
+			stale := errors.Is(stopErr, proxy.ErrNotProxy)
+			if stale {
+				logging.Warn("clearing the stale proxy record: process %d belongs to another user", proxyPID)
+			} else if stopErr != nil {
+				return stopErr
 			}
 
 			if err := store.WithLock(func() error {
@@ -189,7 +197,11 @@ not end in time, the command reports it, leaves it running, and fails.`,
 				logging.Warn("failed to update proxy state: %v", err)
 			}
 
-			fmt.Println("Proxy stopped.")
+			if stale {
+				fmt.Println("Proxy is not running.")
+			} else {
+				fmt.Println("Proxy stopped.")
+			}
 		} else {
 			fmt.Println("Proxy is not running.")
 		}
