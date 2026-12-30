@@ -70,8 +70,9 @@ func EnsureRunning(commonRoot string, https bool) error {
 		args = append(args, "--https")
 	}
 
+	// The daemon inherits the caller's working directory, which is inside a git
+	// worktree. commonRoot is not when the common git directory is a bare repository.
 	daemon := exec.Command(exe, args...)
-	daemon.Dir = commonRoot
 	daemon.Stdout = logFile
 	daemon.Stderr = logFile
 	daemon.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

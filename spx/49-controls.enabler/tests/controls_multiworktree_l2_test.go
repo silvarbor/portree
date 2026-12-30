@@ -1040,3 +1040,52 @@ func TestDownAllPruneComposesStopAndPrune(t *testing.T) {
 		}
 	}
 }
+
+// TestUpEnsureProxyFromBareRepositoryPool verifies that the shared proxy starts
+// from a linked worktree whose common git directory is a bare repository. The
+// folder above that directory holds the config and state, but is no repository.
+// The proxy must also outlive the worktree that started it.
+func TestUpEnsureProxyFromBareRepositoryPool(t *testing.T) {
+	source := setupTestRepo(t)
+	pool := t.TempDir()
+	bare := filepath.Join(pool, "repo.git")
+	if out, err := exec.Command("git", "clone", "--bare", source, bare).CombinedOutput(); err != nil {
+		t.Fatalf("git clone --bare: %v\n%s", err, out)
+	}
+	config, err := os.ReadFile(filepath.Join(source, ".portree.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pool, ".portree.toml"), config, 0600); err != nil {
+		t.Fatal(err)
+	}
+	starter := filepath.Join(pool, "worktrees", "starter")
+	other := filepath.Join(pool, "worktrees", "other")
+	addWorktree(t, bare, starter, "starter")
+	addWorktree(t, bare, other, "other")
+	t.Cleanup(func() {
+		runPortree(t, other, "proxy", "stop")
+		runPortree(t, other, "down", "--all")
+	})
+
+	if _, stderr, code := runPortree(t, starter, "up", "--ensure-proxy"); code != 0 {
+		t.Fatalf("up --ensure-proxy in a pool: %d, %s", code, stderr)
+	}
+	pid, ok := waitForProxyStatus(t, pool, "running", 3*time.Second)
+	if !ok {
+		t.Fatal("proxy never registered as running in the pool state")
+	}
+
+	if _, stderr, code := runPortree(t, starter, "down"); code != 0 {
+		t.Fatalf("down: %d, %s", code, stderr)
+	}
+	removeWorktree(t, bare, starter)
+	if err := syscall.Kill(pid, 0); err != nil {
+		t.Errorf("proxy PID %d ended with the worktree that started it: %v", pid, err)
+	}
+	conn, err := net.DialTimeout("tcp", "127.0.0.1:19000", time.Second)
+	if err != nil {
+		t.Fatalf("proxy does not serve after its worktree was removed: %v", err)
+	}
+	_ = conn.Close()
+}
